@@ -22,6 +22,11 @@ _ITEM = re.compile(_STR)
 _RUBY_EXT = (".rb", ".erb")
 _WORDS = re.compile(r"%[wWiI](?:\[([^\]]*)\]|\(([^)]*)\)|\{([^}]*)\}|<([^>]*)>)")
 _WORD = re.compile(r"[A-Za-z_][\w.\-/:]{1,60}")
+# Rails' own action names. `before_action :x, only: %i[show edit update destroy]` sits in every scaffolded
+# controller, so a word array of only these, or one after only: or except:, is framework boilerplate.
+# Each pair of such controllers would be a list lead: 20 controllers made 190.
+_ACTIONS = frozenset({"index", "show", "new", "create", "edit", "update", "destroy"})
+_ACTION_FILTER = re.compile(r"\b(?:only|except)\s*:\s*$|:(?:only|except)\s*=>\s*$")
 _TICK = re.compile(r"`([A-Za-z_][\w.\-/:]{1,60})`")
 _DOC_TICK = re.compile(r"`/?([A-Za-z_][\w.\-]{1,60})/?`")  # `/tdd` (a command) and `engineering/` (a folder)
 
@@ -73,7 +78,10 @@ def code_lists(path, text):
     if path.endswith(_RUBY_EXT):
         for m in _WORDS.finditer(text):
             body = next(g for g in m.groups() if g is not None)
-            out.append((m.start(), frozenset(w for w in body.split() if _WORD.fullmatch(w))))
+            words = frozenset(w for w in body.split() if _WORD.fullmatch(w))
+            if words <= _ACTIONS or _ACTION_FILTER.search(text[max(0, m.start() - 40):m.start()]):
+                continue
+            out.append((m.start(), words))
     return [(at, items) for at, items in out if len(items) >= MIN_ITEMS]
 
 

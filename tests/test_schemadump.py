@@ -53,8 +53,25 @@ def test_a_schema_dump_is_read_though_it_says_it_is_generated(tmp_path):
     write(tmp_path, {"db/schema.rb": SCHEMA, "lib/client.rb": "# This file is auto-generated.\nX = 1\n",
                      "db/other_schema.rb": "# This file is auto-generated.\nY = 1\n"})
     inv = Inventory(tmp_path)
-    assert "db/schema.rb" in inv.read
+    assert inv.dumps == ["db/schema.rb"] and inv.text("db/schema.rb") == SCHEMA
     assert inv.generated == ["db/other_schema.rb", "lib/client.rb"]
+
+
+def test_a_dump_stays_out_of_the_files_other_detectors_read(tmp_path):
+    # Read by every detector, a dump counted as one more file holding each column name, and on one Rails
+    # repo that cost 13 shared-ids and 7 flow leads between real copies.
+    write(tmp_path, {"db/schema.rb": SCHEMA, "app/a.rb": "seat_class = 1\n", "app/b.rb": "seat_class = 2\n"})
+    inv = Inventory(tmp_path)
+    assert "db/schema.rb" not in inv.read and sorted(inv.read) == ["app/a.rb", "app/b.rb"]
+
+
+def test_a_partitioned_table_does_not_swallow_the_next_one():
+    sql = ("CREATE TABLE public.events (\n    id bigint NOT NULL,\n    happened_at timestamp\n)\n"
+           "PARTITION BY RANGE (happened_at);\n\nCREATE TABLE public.points (\n    id bigint NOT NULL,\n"
+           "    lat double precision,\n    lon double precision\n);\n")
+    got = schemadump.tables("db/structure.sql", sql)
+    assert got["events"][1] == {"id", "happened_at"}
+    assert got["points"][1] == {"id", "lat", "lon"}
 
 
 def test_the_dump_pairs_with_the_newest_migration_and_says_when_they_differ(tmp_path):
@@ -105,3 +122,34 @@ def test_ruby_word_arrays_are_lists(tmp_path):
     assert ["app/serializers/api/point_serializer.rb", "app/serializers/point_serializer.rb"] in pairs
     # Only Ruby files: a Python format string is not a word array.
     assert litsets.code_lists("a.py", "x = '%w[a b c d]'") == []
+
+
+def test_rails_action_lists_are_not_lists(tmp_path):
+    # The scaffold default in every controller: each pair of them was a list lead (20 controllers, 190 leads).
+    files = {f"app/controllers/thing{i}_controller.rb":
+             f"class Thing{i}Controller\n  before_action :set_thing{i}, only: %i[ show edit update destroy ]\n"
+             f"  skip_before_action :auth, except: %i[index show export_csv archive]\nend\n" for i in range(5)}
+    files["app/models/point.rb"] = "class Point\n  upsert_all(rows, unique_by: %i[lat lon timestamp user_id])\nend\n"
+    write(tmp_path, files)
+    inv = Inventory(tmp_path)
+    assert litsets.code_lists("app/controllers/thing0_controller.rb", inv.text("app/controllers/thing0_controller.rb")) == []
+    assert [sorted(i) for _, i in litsets.code_lists("app/models/point.rb", inv.text("app/models/point.rb"))] == [
+        ["lat", "lon", "timestamp", "user_id"]]
+
+
+def test_two_column_lists_in_one_file_make_one_lead_naming_both_tables(tmp_path):
+    # The lead check and the baseline key a lead by kind and files, so two leads for one file would be one.
+    schema = (SCHEMA.replace('create_table "tracks", force: :cascade do |t|\n',
+                             'create_table "tracks", force: :cascade do |t|\n    t.float "distance"\n'
+                             '    t.float "duration"\n    t.float "avg_speed"\n    t.string "mode"\n'))
+    timeline = ("class Timeline\n  POINT = %w[battery altitude_decimal import_id visit_id raw_data]\n"
+                "  TRACK = %w[distance duration avg_speed mode]\nend\n")
+    write(tmp_path, {"db/schema.rb": schema, "app/serializers/timeline.rb": timeline})
+    leads = [l for l in schemadump.find(Inventory(tmp_path)) if "tables" in l.extra]
+    assert len(leads) == 1
+    lead = leads[0]
+    assert sorted(t["table"] for t in lead.extra["tables"]) == ["points", "tracks"]
+    assert lead.locs[0] == ("app/serializers/timeline.rb", 2, None)
+    assert [p for p, _, _ in lead.locs[1:]] == ["db/schema.rb", "db/schema.rb"]
+    assert "`points`" in lead.detail and "`tracks`" in lead.detail
+

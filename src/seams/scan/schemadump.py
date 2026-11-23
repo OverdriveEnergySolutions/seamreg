@@ -15,7 +15,7 @@ import os
 import re
 
 from seams.scan import litsets
-from seams.scan.inventory import SCHEMA_DUMP, Lead, is_test, kind_of
+from seams.scan.inventory import Lead, is_test, kind_of
 
 MIN_COLUMNS = 4     # names a list must share with one table
 MIN_SHARE = 0.8     # share of the list's names that are that table's columns
@@ -27,7 +27,9 @@ _RB_VERSION = re.compile(r"define\(\s*version:\s*([\d_]+)\s*\)")
 _SQL_VERSION = re.compile(r"\('(\d{14})'\)")
 _RB_TABLE = re.compile(r"^[ \t]*create_table\s+\"([\w.]+)\"([^\n]*)$", re.M)
 _RB_COLUMN = re.compile(r"^[ \t]*t\.\w+\s+\"(\w+)\"", re.M)
-_SQL_TABLE = re.compile(r"^CREATE TABLE (?:IF NOT EXISTS )?(?:[\w\"]+\.)?\"?(\w+)\"?\s*\((.*?)^\);", re.M | re.S)
+# A table body ends at the first line that starts with `)`: pg_dump may follow it with PARTITION BY,
+# INHERITS or WITH before the `;`, and column lines are always indented.
+_SQL_TABLE = re.compile(r"^CREATE TABLE (?:IF NOT EXISTS )?(?:[\w\"]+\.)?\"?(\w+)\"?\s*\((.*?)^\)", re.M | re.S)
 _SQL_COLUMN = re.compile(r"^[ \t]+\"?([a-z_]\w*)\"?\s+[a-z]", re.M)
 _SQL_NOT_COLUMN = {"constraint", "primary", "unique", "check", "foreign", "exclude"}
 
@@ -102,23 +104,36 @@ def _column_leads(inv, dump, schema):
                     best = (key, table, tline, cols, hit)
             if best:
                 found.append((path, at, items, best))
+    # One lead per file: the lead check and the baseline key a lead by its kind and files, so two lists
+    # in one file (one table's columns, then another's) would collapse into one and lose the second.
+    by_file = {}
+    for item in found:
+        by_file.setdefault(item[0], []).append(item)
     leads = []
-    for path, at, items, ((rare, _), table, tline, cols, hit) in found:
-        line = inv.line_at(path, at)
-        rest = sorted(cols - items)
-        detail = (f"{path}:{line} lists {len(items)} names, and {len(hit)} are columns of table `{table}` "
-                  f"({dump}:{tline}). A list of a table's columns must change with the table: a new column may "
-                  f"need to join it. Not in the list: {', '.join(rest[:SHOW])}{', ...' if len(rest) > SHOW else ''}.")
-        leads.append(Lead("schema-dump", [(path, line, None), (dump, tline, None)], detail,
-                          score=round(1 + rare / 4 + len(hit) / len(items), 2),
-                          extra={"table": table, "columns": sorted(hit), "not_listed": rest}))
+    for path, items_found in by_file.items():
+        locs, parts, extra, score = [(path, None, None)], [], [], 0.0
+        for _, at, items, ((rare, _), table, tline, cols, hit) in items_found:
+            line = inv.line_at(path, at)
+            rest = sorted(cols - items)
+            if locs[0][1] is None:
+                locs[0] = (path, line, None)
+            locs.append((dump, tline, None))
+            parts.append(f"{path}:{line} lists {len(items)} names, and {len(hit)} are columns of table `{table}` "
+                         f"({dump}:{tline}). Not in the list: {', '.join(rest[:SHOW])}"
+                         f"{', ...' if len(rest) > SHOW else ''}.")
+            extra.append({"table": table, "line": line, "columns": sorted(hit), "not_listed": rest})
+            score = max(score, round(1 + rare / 4 + len(hit) / len(items), 2))
+        detail = " ".join(parts) + " A list of a table's columns must change with the table: a new column may need to join it."
+        leads.append(Lead("schema-dump", locs, detail, score=score,
+                          extra={"table": extra[0]["table"], "columns": extra[0]["columns"],
+                                 "not_listed": extra[0]["not_listed"], "tables": extra}))
     leads.sort(key=lambda l: -l.score)
     return leads[:MAX_COLUMN_LEADS]
 
 
 def find(inv):
     leads = []
-    for dump in [p for p in inv.read if SCHEMA_DUMP.search(p)]:
+    for dump in inv.dumps:
         leads += _dump_leads(inv, dump)
         schema = tables(dump, inv.text(dump))
         if schema:

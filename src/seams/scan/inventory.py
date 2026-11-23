@@ -174,6 +174,7 @@ class Inventory:
         self.files = []        # every listed file that still exists
         self.read = []         # files the scan reads: code and config, not skipped
         self.generated = []    # files that say they are generated: single sources at work
+        self.dumps = []        # committed schema dumps: read, but only by the schema-dump detector
         self.skipped = {}      # files of a type the scan reads, left unread: path -> reason
         self.own = []          # the seams tool's own files
         self._text = {}
@@ -211,7 +212,13 @@ class Inventory:
             if is_own(p, head):
                 self.own.append(p)
                 continue
-            if _GENERATED.search("\n".join(head.split("\n")[:5])) and not SCHEMA_DUMP.search(p):
+            # A dump stays out of `read`: in every other detector its column names would count as one more
+            # file, which on one Rails repo cost 13 shared-ids and 7 flow leads between real copies.
+            if SCHEMA_DUMP.search(p):
+                self._text[p] = text
+                self.dumps.append(p)
+                continue
+            if _GENERATED.search("\n".join(head.split("\n")[:5])):
                 self.generated.append(p)
                 continue
             self._text[p] = text
