@@ -142,7 +142,7 @@ may exist. Most leads are noise, so an agent judges each one. The kinds of lead:
 | flow | A rare key one file writes and another file reads |
 | key-writers | Every file that writes the same key, which must all build the same shape |
 | access | Two files that decide who may do what, with the same rare names |
-| convention | A pattern most members of a family follow, and the members that break it |
+| convention | A pattern most members of a family follow, and the members that break it. One family is the files anywhere that use one name: when most of them call one function the repo defines, such as the check that a column exists, the lead is made even when none breaks it yet |
 | sibling | Classes that share a base, and a counterpart of one that lacks a field the others carry |
 | packaging | What the build ships against the code: pinned versions, runtime files |
 | date-format | A named date format, and code beside its users that writes dates another way |
