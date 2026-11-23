@@ -25,7 +25,7 @@ It excludes:
 - boilerplate and look-alike code that may differ harmlessly,
 - anything only in historical docs (plans, brainstorms, old reviews),
 - tests that duplicate other tests. A test that checks two copies against each other is a tie, not a seam.
-- generated code. A generator with one input is a single source.
+- generated code. A generator with one input is a single source. A committed schema dump (`db/schema.rb`, `db/structure.sql`) is not: it is a copy of what the migrations build.
 - knowledge repeated inside one file, such as one list written once per section of a config file. A copy is a file, so the registry cannot hold it. But when two parts of one file disagree (a value one section declares and another section uses differently), record that as a bug entry (see Output).
 
 Record **one seam per piece of knowledge, not per file pair**. Group every copy of the same knowledge into one seam.

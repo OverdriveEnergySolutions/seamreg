@@ -26,13 +26,14 @@ def test_select_keeps_strong_uncovered_multi_file_leads_once():
     assert got == [("shared-ids", ["api/q.py", "web/r.ts"]), ("dupblock", ["api/x.py", "web/y.ts"])]  # by path
 
 
-def test_select_takes_only_the_strongest_co_change_leads():
+def test_select_takes_only_the_strongest_co_change_leads_and_schema_dump_leads():
     pairs = [dict(lead("co-change", f"api/c{i:03d}.py", f"web/c{i:03d}.ts"), score=float(i)) for i in range(100)]
-    doc = {"leads": pairs}
+    doc = {"leads": pairs + [lead("schema-dump", "db/schema.rb", "db/migrate/20260101000000_a.rb")]}
     got = leadcheck.select(doc, [])
     co = [l for l in got if l["kind"] == "co-change"]
     assert len(co) == leadcheck.CAPPED["co-change"] == 40
     assert min(l["score"] for l in co) == 60.0  # the 40 strongest
+    assert [l["kind"] for l in got].count("schema-dump") == 1
 
 
 def test_write_makes_small_packets_that_name_the_brief_and_a_review_file(tmp_path):

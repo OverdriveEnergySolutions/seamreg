@@ -149,3 +149,4 @@ def test_the_brief_has_family_seams_list_every_member_from_a_repo_search():
     assert "Do not stop at the files in your packet" in rule
     assert "as a glob with that name as the `symbol`, or list every member" in rule
     assert "include the members that break the rule" in rule
+    assert "A committed schema dump (`db/schema.rb`, `db/structure.sql`) is not" in text

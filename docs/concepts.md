@@ -145,6 +145,7 @@ may exist. Most leads are noise, so an agent judges each one. The kinds of lead:
 | convention | A pattern most members of a family follow, and the members that break it. One family is the files anywhere that use one name: when most of them call one function the repo defines, such as the check that a column exists, the lead is made even when none breaks it yet |
 | sibling | Classes that share a base, and a counterpart of one that lacks a field the others carry |
 | packaging | What the build ships against the code: pinned versions, runtime files |
+| schema-dump | A committed schema dump (`db/schema.rb`, `db/structure.sql`) against the newest migration, and code that lists one table's columns against that table |
 | date-format | A named date format, and code beside its users that writes dates another way |
 | co-change | Files in different folders that keep changing in the same commits |
 | tie-candidate | Tests that may already tie copies |

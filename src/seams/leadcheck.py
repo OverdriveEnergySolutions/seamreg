@@ -20,7 +20,7 @@ from seams import split
 from seams.scan.inventory import is_test
 
 STRONG = ("dupblock", "twin", "same-file", "literal-set", "same-name", "shared-ids", "key-writers", "flow", "access",
-          "co-change")
+          "schema-dump", "co-change")
 # Kinds the check takes only the strongest of, by the scan's score. Co-change pairs files that share no
 # text, so no other lead finds them: on one repo the two co-change leads that named a writer family's
 # missed copies ranked 11th and 20th of 156, and no reviewer saw them. Another repo had 500 such leads.

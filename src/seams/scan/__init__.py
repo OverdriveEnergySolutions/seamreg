@@ -30,7 +30,7 @@ from pathlib import Path
 
 from seams import check
 from seams.scan import (cochange, conventions, dataflow, dupblocks, formats, keywriters, litsets, markers, names, packaging,
-                        sharedids, siblings, ties, twins)
+                        schemadump, sharedids, siblings, ties, twins)
 from seams.scan.inventory import Inventory, is_test, kind_of
 
 LEADS_VERSION = 1
@@ -64,7 +64,8 @@ def write_baseline(path, fingerprints):
                      "and `seams merge --apply`. A re-scan treats these as old.",
             "leads": sorted(fingerprints)}
     Path(path).write_text(json.dumps(body, indent=0) + "\n", encoding="utf-8")
-DETECTORS = [markers, dupblocks, names, litsets, conventions, siblings, twins, formats, packaging, sharedids, keywriters, dataflow, cochange, ties]
+DETECTORS = [markers, dupblocks, names, litsets, conventions, siblings, twins, formats, packaging, schemadump, sharedids,
+             keywriters, dataflow, cochange, ties]
 KINDS = {  # kind: what it is, for the report headings. Order is report order.
     "marker": "Comments that say two places must agree",
     "literal-set": "The same list of names in two files",
@@ -72,6 +73,7 @@ KINDS = {  # kind: what it is, for the report headings. Order is report order.
     "sibling": "Classes that share a base, and a counterpart of one that lacks a field the others carry",
     "twin": "Two implementations of one behavior: alike patterns, files in two languages, one copy per backend",
     "packaging": "What the image or the build ships against the code and its manifests: pinned versions, runtime files, engine versions",
+    "schema-dump": "A committed schema dump against the newest migration, and code that lists one table's columns",
     "date-format": "A named date format, and code beside its users that writes dates another way",
     "dupblock": "Code copied between files",
     "same-constant": "The same constant name in two or more areas",
