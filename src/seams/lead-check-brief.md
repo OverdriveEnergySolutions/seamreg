@@ -2,7 +2,8 @@
 
 You check one packet of leads from a mechanical scan of this repo. Each lead names two or more places
 that look related: copied code, two implementations of one thing, the same list of values, files with
-the same name, or code that uses the same rare names. For each lead, decide whether the places hold one
+the same name, code that uses the same rare names, or files that keep
+changing in the same commits. For each lead, decide whether the places hold one
 piece of knowledge that must stay the same (a seam), and if so, whether the copies agree today.
 
 **Read only.** Your output file is the only file you write. Do not edit the repo, change its git
@@ -12,7 +13,9 @@ Stay inside the repo root, plus your packet, this brief and your output file.
 ## For each lead
 1. Open every file the lead names, at the lines it gives, with enough around them to see the whole
    function, class, list or block. For a lead with no lines, find the parts that use the names in the
-   lead's detail.
+   lead's detail. A `co-change` lead comes from git history: the two files keep changing together and
+   may share no text. Look for what they hold in common, such as a step each one applies, or a payload
+   one builds and the other reads.
 2. Decide:
    - **seam**: the places hold one piece of knowledge, and a change to one alone would be wrong.
      Copied logic where a fix must reach every copy. One list, format, rule or default kept in two
