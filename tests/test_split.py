@@ -138,3 +138,14 @@ def test_a_lead_only_plan_reviews_the_subfolder_of_a_large_area(monkeypatch):
     assert full["units"] == ["app"] and full["lines"] == 120
     [diff] = split.plan(doc, max_lines=200, lead_units_only=True)
     assert diff["units"] == ["app/models"] and diff["lines"] == 40
+
+
+def test_the_brief_has_family_seams_list_every_member_from_a_repo_search():
+    # A review of one Rails repo recorded family rules from its packet's files only, and missed the
+    # members elsewhere. The brief asks for a search of the shared call or name, breakers included.
+    text = " ".join(split.BRIEF.read_text().split())
+    rule = text[text.index("For a family or convention seam"):].split(" - ", 1)[0]
+    assert "searching the whole repo for the call or name they share" in rule
+    assert "Do not stop at the files in your packet" in rule
+    assert "as a glob with that name as the `symbol`, or list every member" in rule
+    assert "include the members that break the rule" in rule
