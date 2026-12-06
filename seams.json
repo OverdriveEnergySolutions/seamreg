@@ -263,6 +263,31 @@
       ],
       "consequence": "An agent reads only the In force list, so it follows a superseded record or misses a new one.",
       "risk": "low"
+    },
+    {
+      "id": "verdict-output-format",
+      "title": "Verdict output format: brief and collector",
+      "kind": "contract",
+      "must_agree": "The JSON example in the verdict brief has exactly the fields and values the collector accepts, for a guard and for a collapse.",
+      "copies": [
+        {
+          "path": "src/seams/verdict-brief.md",
+          "symbol": "## Output"
+        },
+        {
+          "path": "src/seams/verdict.py",
+          "symbol": "FIELDS = ("
+        }
+      ],
+      "consequence": "Raters write a field or value the collector skips, so their verdicts are dropped from verdicts.json.",
+      "ties": [
+        {
+          "path": "tests/test_verdict.py",
+          "test": "test_brief_example_matches_what_collect_accepts",
+          "covers": "all"
+        }
+      ],
+      "risk": "medium"
     }
   ]
 }

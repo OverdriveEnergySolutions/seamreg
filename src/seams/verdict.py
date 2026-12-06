@@ -31,6 +31,9 @@ VERDICTS = ("guard", "collapse")
 COLLAPSE_BY = ("import", "generate")
 REVERSIBLE = ("easy", "hard")
 OUTPUT = "verdicts.json"
+# The fields a rater writes, as the brief's Output example shows them. A guard keeps only GUARD_FIELDS.
+FIELDS = ("id", "verdict", "collapse_by", "target", "target_exists", "touches", "reversible", "reason")
+GUARD_FIELDS = ("id", "verdict", "reason")
 OUTPUT_VERSION = 1
 
 # The language a code file is in. A copy whose extension is not here is not code: a doc, config,
@@ -167,10 +170,7 @@ def collect(registry_path, out):
                 counts["skipped"] += 1
                 continue
             _, one = copy_types(by_id[sid])
-            row = {k: r[k] for k in ("id", "verdict", "collapse_by", "target", "target_exists", "touches",
-                                     "reversible", "reason") if k in r}
-            if row["verdict"] == "guard":
-                row = {k: row[k] for k in ("id", "verdict", "reason")}
+            row = {k: r[k] for k in (GUARD_FIELDS if r["verdict"] == "guard" else FIELDS) if k in r}
             row["one_language"] = one
             kept[sid] = row
     rows = [kept[i] for i in sorted(kept)]

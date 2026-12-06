@@ -89,3 +89,13 @@ def test_ids_limit_the_packets(tmp_path):
     [packet] = (root / ".seams-scan/verdict/packets").glob("*.md")
     assert "`s1`" in packet.read_text() and "`s2`" not in packet.read_text()
     assert cli.main(["verdict", "--root", str(root), "--ids", "nope"]) == 2
+
+
+def test_brief_example_matches_what_collect_accepts():
+    brief = verdict.BRIEF.read_text()
+    example = json.loads(brief.split("```json", 1)[1].split("```", 1)[0])
+    assert [verdict.problem(r) for r in example] == [None] * len(example)
+    by_verdict = {r["verdict"]: r for r in example}
+    assert set(by_verdict) == set(verdict.VERDICTS)
+    assert set(by_verdict["collapse"]) == set(verdict.FIELDS)
+    assert set(by_verdict["guard"]) == set(verdict.GUARD_FIELDS)
