@@ -59,6 +59,7 @@ A focused pass is cheaper than a broad one, but not faster. It is one reviewer w
 | Lead check, per lead | Sonnet 5.5, high effort | about $0.016 (1,670 leads, $27.37). From an empty registry, two repos had 1,181 and 1,528 strong leads. |
 | Drift check, per seam | Sonnet 5.5, default effort | $0.11 to $0.13 (235 seams) |
 | Risk re-rating, per seam | Opus 5.5, default effort | about $0.02 (206 seams, $3.78) |
+| Verdict, per seam | Opus 5.5, medium effort | about $0.025 (265 seams on three repos, $6.62, 15 seams per agent) |
 
 ## What the registry costs in everyday work
 
@@ -97,4 +98,4 @@ Also watch the account's rate limits. Five max-effort sessions ran side by side 
 - The `siblings` pass on any repo but netbox.
 - A focused pass split into packets that run side by side.
 - Lead checks on a repo the lead kinds were not tuned on.
-- The verdict pass, at any model or effort. It is new, and not part of either preset.
+- The verdict pass at any model or effort but Opus at medium, more than once on one registry, or with a person checking the verdicts. An Opus grader at high effort rated 17 of 18 sampled collapse verdicts and 10 of 12 guard verdicts right, with 2 unsure. The grader is the same model family as the rater. The pass is not part of either preset.
