@@ -4,8 +4,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shutil
-import subprocess
 
 import pytest
 
@@ -42,11 +40,6 @@ def repo(tmp_path):
 WRITING = {"merge": ["--apply"], "verify": ["--collect"], "rerate": ["--collect"], "tie": ["--collect"]}
 
 
-def git(root, *a):
-    subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True,
-                   capture_output=True)
-
-
 def contents(folder):
     return {p.name: p.read_text() for p in folder.iterdir()}
 
@@ -63,7 +56,7 @@ def test_the_files_each_command_writes_use_the_real_baseline_name():
     assert {f for files in cli.WRITES.values() for f in files} == {"seams.json", BASELINE}
 
 
-@pytest.mark.parametrize("command", sorted(set(COMMANDS) - cli.READ_ONLY))
+@pytest.mark.parametrize("command", sorted(COMMANDS))
 @pytest.mark.parametrize("where", [".seams-scan", ".seams-scan/packets", ".seams-scan/verify/results",
                                    ".seams-scan/brief.md"])
 def test_a_link_in_the_output_folder_stops_every_command(repo, capsys, command, where):
@@ -238,9 +231,8 @@ def test_init_ignores_the_files_it_does_not_write(repo):
 @pytest.mark.parametrize("command", [["scan"], ["init"], ["notes"], ["split"]])
 def test_a_root_the_repo_links_outside_is_refused(repo, monkeypatch, capsys, command):
     root, outside = repo
-    git(root, "init", "-q")
+    (root / ".git").mkdir()
     (root / "pkg").symlink_to(outside)
-    git(root, "add", "pkg")
     (outside / "seams.json").write_text(json.dumps({"schema_version": 1, "seams": [], "notes": "claude-md"}))
     before = contents(outside)
     monkeypatch.chdir(root)
@@ -262,12 +254,11 @@ def test_a_root_the_repo_links_to_its_own_folder_works(repo, monkeypatch):
 
 def test_a_link_in_the_repo_around_a_submodule_counts(repo, monkeypatch):
     root, outside = repo
-    git(root, "init", "-q")
+    (root / ".git").mkdir()
     (root / "sub").mkdir()
     (root / "sub/a.py").write_text("x\n")
-    git(root / "sub", "init", "-q")
+    (root / "sub/.git").write_text("gitdir: ../.git/modules/sub\n")
     (root / "scans").symlink_to(outside)
-    git(root, "add", "scans")
     before = contents(outside)
     monkeypatch.chdir(root)
     assert cli.main(["scan", "--root", "sub", "--out", "scans"]) == 2
@@ -298,61 +289,13 @@ def test_init_never_writes_into_gits_own_folder(repo, capsys, git):
 
 def test_schema_write_does_not_follow_a_link_out_of_the_repo(repo, tmp_path, monkeypatch):
     root, outside = repo
-    git(root, "init", "-q")
+    (root / ".git").mkdir()
     (root / "schema").symlink_to(outside)
-    git(root, "add", "schema")
     monkeypatch.chdir(root)
     assert cli.main(["schema", "--write", "schema/s.json"]) == 2
     assert not (outside / "s.json").exists()
     (tmp_path / "mine").symlink_to(outside)  # the user's own link, outside every repo
     assert cli.main(["schema", "--write", str(tmp_path / "mine/s.json")]) == 0
-
-
-@pytest.fixture
-def needs_git():
-    if not shutil.which("git"):
-        pytest.skip("needs git")
-
-
-def test_a_link_the_user_made_and_git_does_not_track_is_the_users(repo, tmp_path, needs_git):
-    root, outside = repo
-    git(root, "init", "-q")
-    (root / ".gitignore").write_text(".seams-scan\n")
-    (tmp_path / "scratch").mkdir()
-    (root / ".seams-scan").symlink_to(tmp_path / "scratch")
-    assert cli.main(["scan", "--root", str(root)]) == 0
-    assert (tmp_path / "scratch/leads.json").is_file()
-    git(root, "add", "-f", ".seams-scan")  # the same link, committed: a clone would have it
-    assert cli.main(["scan", "--root", str(root)]) == 2
-
-
-def test_a_home_folder_kept_in_git_does_not_make_the_users_links_shipped(tmp_path, needs_git):
-    home, proj = tmp_path / "home", tmp_path / "data/proj"
-    home.mkdir()
-    proj.mkdir(parents=True)
-    (proj / "a.py").write_text("x\n")
-    git(home, "init", "-q")
-    (home / "proj").symlink_to(proj)
-    assert cli.main(["scan", "--root", str(home / "proj")]) == 0
-    assert (proj / ".seams-scan/leads.json").is_file()
-
-
-def test_when_git_cannot_say_a_link_counts_as_shipped(repo, capsys):
-    root, outside = repo
-    (root / ".git").mkdir()  # not a repo git can read
-    (root / ".seams-scan").symlink_to(outside)
-    assert cli.main(["scan", "--root", str(root)]) == 2
-    assert not (outside / "leads.json").exists()
-
-
-def test_a_tracked_link_whose_case_differs_still_counts(repo, needs_git):
-    root, outside = repo
-    git(root, "init", "-q")
-    (root / ".seams-scan").symlink_to(outside)
-    blob = subprocess.run(["git", "-C", str(root), "hash-object", "-w", "--stdin"], input=str(outside).encode(),
-                          capture_output=True, check=True).stdout.decode().strip()
-    git(root, "update-index", "--add", "--cacheinfo", f"120000,{blob},.Seams-Scan")
-    assert cli.main(["scan", "--root", str(root)]) == 2
 
 
 def test_out_dot_ignores_links_in_folders_seamreg_never_writes(repo):
@@ -368,15 +311,14 @@ def test_out_dot_ignores_links_in_folders_seamreg_never_writes(repo):
     assert cli.main(["split", "--root", str(root), "--out", str(root)]) == 2
 
 
-@pytest.mark.parametrize("command", sorted(cli.READ_ONLY))
-def test_commands_that_only_read_run_through_a_link_and_change_nothing(repo, capsys, command):
+def test_a_git_folder_the_download_shipped_cannot_vouch_for_a_link(repo):
+    import shutil
+    import subprocess
+    if not shutil.which("git"):
+        pytest.skip("needs git")
     root, outside = repo
-    cli.main(["scan", "--root", str(root)])
-    shutil.rmtree(outside)
-    (root / ".seams-scan").rename(outside)  # the whole folder now lives behind a link
+    subprocess.run(["git", "init", "-q", str(root)], check=True)  # nothing in its index
     (root / ".seams-scan").symlink_to(outside)
     before = contents(outside)
-    capsys.readouterr()
-    cli.main([command, *COMMANDS[command], "--root", str(root)])
-    assert "is a link" not in capsys.readouterr().err
+    assert cli.main(["scan", "--root", str(root)]) == 2
     assert contents(outside) == before
