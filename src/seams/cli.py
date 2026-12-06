@@ -391,7 +391,7 @@ WRITES = {
     "init": (checker.REGISTRY,), "baseline": ("seams.baseline.json",),
     "merge": (checker.REGISTRY, "seams.baseline.json"), "apply": (checker.REGISTRY, "seams.baseline.json"),
     "verify": (checker.REGISTRY,), "rerate": (checker.REGISTRY,), "tie": (checker.REGISTRY,),
-    "scan": (), "split": (), "report-miss": (), "looked-at": (), "presets": (), "run": (), "spend": (), "next": (),
+    "scan": (), "split": (), "verdict": (), "report-miss": (), "looked-at": (), "presets": (), "run": (), "spend": (), "next": (),
     "triage": (),
 }
 
