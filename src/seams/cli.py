@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -312,20 +313,24 @@ def cmd_verdict(args):
         return 2
     try:
         if args.collect:
-            lines, counts = verdict.collect(reg, out)
+            lines, counts = verdict.collect(reg, args.root, out)
             report = out / "verdict" / "verdict-report.md"
             report.write_text("# Verdict report\n\n" + "\n".join(lines) + "\n", encoding="utf-8")
             print(f"{counts['rated']} seams have a verdict from {counts['files']} file(s): {counts['guard']} guard, "
                   f"{counts['collapse']} collapse ({counts['reversible_easy']} easy to undo). {counts['missing']} have "
-                  f"none. Written to {out / 'verdict' / verdict.OUTPUT}. Report: {report}. The registry is unchanged.")
+                  f"none. {counts['earlier']} are from an earlier run. Written to {out / 'verdict' / verdict.OUTPUT}. Report: {report}. The registry is unchanged.")
             return 0
-        ids = [i.strip() for i in args.ids.split(",") if i.strip()] if args.ids else None
-        paths = verdict.write_packets(reg, args.root, out, args.batch, ids=ids)
+        ids = None if args.ids is None else [i.strip() for i in args.ids.split(",") if i.strip()]
+        paths, n = verdict.write_packets(reg, args.root, out, args.batch, ids=ids)
     except ValueError as e:
         print(f"seams: {e}", file=sys.stderr)
         return 2
+    again = "".join(f" --{k} {shlex.quote(v)}" for k, v in (("root", args.root if args.root != "." else None),
+                                                           ("out", args.out), ("registry", args.registry)) if v)
     print(f"{len(paths)} verdict packet(s) in {out / 'verdict' / 'packets'}. Start one seam-verdict-rater agent per "
-          "packet, then run `seams verdict --collect`.")
+          f"packet, then run `seams verdict --collect{again}`.")
+    print(f"Cost: about ${n * verdict.COST:.2f} for {n} seam(s) with Opus at medium effort (measured on 265 seams in "
+          "three repos, $6.62).")
     return 0
 
 

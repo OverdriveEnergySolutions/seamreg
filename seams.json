@@ -276,7 +276,7 @@
         },
         {
           "path": "src/seams/verdict.py",
-          "symbol": "FIELDS = ("
+          "symbol": "FIELDS = (\"id\", \"verdict\", \"collapse_by\""
         }
       ],
       "consequence": "Raters write a field or value the collector skips, so their verdicts are dropped from verdicts.json.",
