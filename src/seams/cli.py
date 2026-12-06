@@ -464,11 +464,26 @@ def link_problem(args):
     found = _repo_link(out, root)
     if found:
         return f"{found[0]} is a link"
-    for folder, dirs, names in os.walk(out):  # does not go into linked folders
+    unread = []
+    for folder, dirs, names in os.walk(out, onerror=unread.append):  # does not go into linked folders
         for name in sorted(dirs + names):
-            if os.path.islink(os.path.join(folder, name)) and name not in checker.SKIP_DIRS:
+            if os.path.islink(os.path.join(folder, name)):
                 return f"{Path(folder) / name} is a link"
-        dirs[:] = [d for d in dirs if d not in checker.SKIP_DIRS]  # seamreg never writes in these
+    if unread and os.path.lexists(out):  # a folder it cannot list could hold a link
+        return f"{unread[0].filename} cannot be read, so seams cannot check it for links"
+    return None
+
+
+def out_problem(args):
+    """Why --out names a folder that is not seamreg's to write in, or None.
+
+    seamreg writes a .gitignore of "*" in its output folder and clears folders there. In the repo itself,
+    or a folder above it, that would hide every file from git."""
+    if not getattr(args, "out", None):
+        return None
+    out, root = Path(os.path.realpath(args.out)), Path(os.path.realpath(args.root))
+    if _within(root, out) or os.path.lexists(out / ".git"):
+        return f"{args.out} is the repo or a folder above it"
     return None
 
 
@@ -992,10 +1007,16 @@ def build_parser():
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
+    problem = out_problem(args)
+    if problem:
+        print(f"seams: {problem}. seams writes a .gitignore and clears folders in its output folder, so it "
+              "stopped before it changed anything. Pass a folder of its own with --out, or leave --out off.",
+              file=sys.stderr)
+        return 2
     problem = link_problem(args)
     if problem:
         print(f"seams: {problem}. `seams {args.command}` can write there, so it stopped before it changed anything. "
-              "Check where the link points. Then remove it, or name the real file or folder.", file=sys.stderr)
+              "Check that path. Then remove the link, or name the real file or folder.", file=sys.stderr)
         return 2
     return args.func(args)
 
