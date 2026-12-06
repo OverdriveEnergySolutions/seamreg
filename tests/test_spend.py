@@ -2,7 +2,9 @@
 and the dispatch check that starts every seamreg agent at its step's model and effort."""
 from __future__ import annotations
 
+import datetime
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -511,6 +513,134 @@ def test_a_stop_closes_with_agents_running_and_still_records_them(tmp_path):
     st = spend.state(out, run)
     assert [a["agent_id"] for a in st["agents"]] == ["late"] and st["recorded"] == pytest.approx(3.0)
     assert st["running"] == 0
+
+
+def _timed_stop(tmp_path, root, aid, began, session="sess-A", agent="seam-reviewer"):
+    """An agent ends whose transcript opens, as Claude Code writes it, with a line that has the time."""
+    stamp = datetime.datetime.fromtimestamp(began, datetime.timezone.utc).isoformat(timespec="milliseconds")
+    first = {"type": "user", "timestamp": stamp.replace("+00:00", "Z"), "message": {"role": "user", "content": "go"}}
+    path = _transcript(tmp_path, f"{aid}.jsonl", [first, _line(aid, "claude-sonnet-5-5", 200_000, effort="max")])
+    payload = stop_payload(root, agent=agent, aid=aid, session=session)
+    payload["agent_transcript_path"] = str(path)
+    spend.on_subagent_stop(payload)
+
+
+def _ids(out, run):
+    st = spend.state(out, next(r for r in spend._header(out)["runs"] if r["id"] == run["id"]))
+    return [a["agent_id"] for a in st["agents"]], st["running"]
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """Each run opens 100 seconds after the one before: 1000, 1100, 1200."""
+    now = {"t": 900.0}
+
+    def opened():
+        now["t"] += 100
+        return now["t"]
+    monkeypatch.setattr(spend, "_opened", opened)
+
+
+@pytest.mark.parametrize("second", ["sess-A", "sess-B"])
+def test_an_agent_that_outlives_its_run_is_recorded_under_that_run(tmp_path, clock, second):
+    root, out = subrepo(tmp_path, "r")
+    a = start(out)
+    spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer"))
+    spend.finish(out, "stopped")
+    b = start(out)
+    spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer", session=second))
+    _timed_stop(tmp_path, root, "new", 1150, session=second)  # it ends first, while the old run still waits
+    assert _ids(out, a) == ([], 1) and _ids(out, b) == (["new"], 0)
+    _timed_stop(tmp_path, root, "old", 1050)
+    assert _ids(out, a) == (["old"], 0) and _ids(out, b) == (["new"], 0)
+
+
+def test_an_agent_that_ends_twice_stays_in_its_run_and_ends_one_start(tmp_path, clock):
+    root, out = subrepo(tmp_path, "r")
+    a = start(out)
+    spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer"))
+    spend.finish(out, "stopped")
+    b = start(out)
+    for _ in range(2):
+        spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer"))
+    for _ in range(2):
+        _timed_stop(tmp_path, root, "old", 1050)
+        assert _ids(out, a) == (["old"], 0) and _ids(out, b) == ([], 2)
+    for _ in range(2):
+        _timed_stop(tmp_path, root, "new", 1150)
+        assert _ids(out, b) == (["new"], 1)
+
+
+def test_a_marker_from_before_this_version_still_records(tmp_path):
+    """It has no opening time and no list of stopped runs."""
+    root, out = subrepo(tmp_path, "r")
+    a = start(out)
+    spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer"))
+    began = time.time()
+    mark = json.loads(spend._marker(out).read_text())
+    assert abs(mark.pop("opened") - began) < 60 and mark.pop("earlier") == []
+    spend._marker(out).write_text(json.dumps(mark))
+    spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer"))
+    _timed_stop(tmp_path, root, "during", began)  # the tool was updated while the run was open
+    assert _ids(out, a) == (["during"], 1)
+    spend.finish(out, "stopped")
+    b = start(out)
+    spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer"))
+    _timed_stop(tmp_path, root, "old", began - 5)
+    assert _ids(out, a) == (["during", "old"], 0) and _ids(out, b) == ([], 1)
+
+
+def test_a_second_end_frees_the_start_that_a_busy_record_kept(tmp_path, clock, monkeypatch):
+    root, out = subrepo(tmp_path, "r")
+    a = start(out)
+    spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer"))
+
+    def busy(folder):
+        raise TimeoutError
+    with monkeypatch.context() as m:
+        m.setattr(spend, "_locked", busy)
+        _timed_stop(tmp_path, root, "one", 1050)
+    assert _ids(out, a) == (["one"], 1)
+    _timed_stop(tmp_path, root, "one", 1050)
+    assert _ids(out, a) == (["one"], 0)
+
+
+@pytest.mark.parametrize("order", [("first", "third", "second"), ("second", "first", "third")])
+def test_late_agents_of_two_stopped_runs_each_go_to_their_own(tmp_path, clock, order):
+    root, out = subrepo(tmp_path, "r")
+    runs = []
+    for _ in range(2):
+        runs.append(start(out))
+        spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer"))
+        spend.finish(out, "stopped")
+    runs.append(start(out))
+    spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer"))
+    for aid in order:
+        _timed_stop(tmp_path, root, aid, {"first": 1050, "second": 1150, "third": 1250}[aid])
+    assert [_ids(out, r) for r in runs] == [(["first"], 0), (["second"], 0), (["third"], 0)]
+
+
+def test_an_agent_with_no_known_earlier_run_stays_with_the_open_run(tmp_path, clock):
+    """A clock set back must not lose a cost: without a stopped run that waits for this step, nothing moves."""
+    root, out = subrepo(tmp_path, "r")
+    a = start(out)
+    spend.on_pre_tool_use(pre_payload(root, agent="seam-lead-checker"))
+    spend.finish(out, "stopped")
+    b = start(out)
+    spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer"))
+    _timed_stop(tmp_path, root, "early", 1050)
+    assert _ids(out, a) == ([], 1) and _ids(out, b) == (["early"], 0)
+
+
+def test_a_clock_set_back_does_not_lose_the_cost_of_another_sessions_agent(tmp_path, clock):
+    root, out = subrepo(tmp_path, "r")
+    a = start(out)
+    spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer"))
+    spend.finish(out, "stopped")
+    b = start(out)
+    spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer", session="sess-B"))
+    _timed_stop(tmp_path, root, "early", 1050, session="sess-B")
+    assert _ids(out, a) == ([], 1) and _ids(out, b) == (["early"], 0)
 
 
 def test_the_stop_command_closes_the_run_as_stopped(tmp_path, capsys):

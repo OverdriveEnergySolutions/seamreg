@@ -19,7 +19,9 @@ effort and no text in a refusal.
 
 Everything lives under .seams-scan/runs/. Each record is its own file, written to a temporary
 name and renamed, so agents that finish together cannot overwrite each other. Only the parent
-session's agents count: the first allowed start binds the run to that session.
+session's agents count: the first allowed start binds the run to that session. An agent that outlives
+a stopped run is recorded under that run, even when a new run is open: its transcript says when it
+started, and the marker keeps when each run opened.
 
 The plugin's hooks run this file by its path, `python3 -I <plugin>/src/seams/spend.py <event>`: a hook
 starts inside the target repo, and isolated mode keeps that repo's files off the import path. The hooks
@@ -31,6 +33,7 @@ from __future__ import annotations
 import contextlib
 import datetime
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -61,6 +64,11 @@ class OpenRun(Exception):
 
 def _now():
     return datetime.datetime.now().replace(microsecond=0).isoformat()
+
+
+def _opened():
+    """When a run opens, in seconds since 1970: a transcript's times are in UTC, so local time will not do."""
+    return time.time()
 
 
 def _write(path, data):
@@ -191,6 +199,22 @@ def transcript_cost(path):
             "efforts": sorted(efforts), "unpriced": unpriced, "tokens": tokens}
 
 
+def _began(path):
+    """When the agent started, in seconds since 1970: the first time in its transcript. None when it has none."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in itertools.islice(f, 20):
+                try:
+                    at = datetime.datetime.fromisoformat(json.loads(line)["timestamp"].replace("Z", "+00:00"))
+                except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+                    continue
+                if at.tzinfo:
+                    return at.timestamp()
+    except OSError:
+        pass
+    return None
+
+
 # --- the record ----------------------------------------------------------
 
 def _dir(out):
@@ -277,7 +301,8 @@ def start(out, settings, estimate, per_packet):
     # The marker goes first. A failed marker write then leaves no open run that the hooks would not enforce.
     marker = _marker(out)
     _write(marker, {"run": run["id"], "record": str(Path(out).resolve()), "started": run["started"],
-                    "status": "open", "preset": run["preset"], "settings": run["settings"]})
+                    "opened": _opened(), "status": "open", "preset": run["preset"], "settings": run["settings"],
+                    "earlier": _waiting(out, _read(marker))})
     try:
         _write(_dir(out) / HEADER, head)
     except BaseException:
@@ -285,6 +310,21 @@ def start(out, settings, estimate, per_packet):
             marker.unlink()
         raise
     return run
+
+
+def _stopped(marks):
+    """The stopped runs in a marker's list, each with a run id that is safe as a folder name."""
+    return [m for m in (marks if isinstance(marks, list) else ()) if isinstance(m, dict)
+            and m.get("status") == "stopped" and RUN_ID.fullmatch(str(m.get("run")))]
+
+
+def _waiting(out, mark):
+    """The stopped runs of the marker that still wait for an agent to end. The next run's marker keeps them."""
+    if not isinstance(mark, dict):
+        return []
+    earlier = mark.get("earlier") if isinstance(mark.get("earlier"), list) else []
+    runs = [*earlier, {k: v for k, v in mark.items() if k != "earlier"}]
+    return [m for m in _stopped(runs) if _files(out, {"id": m["run"]}, "start")]
 
 
 def _update_open(out, **fields):
@@ -464,7 +504,9 @@ def on_subagent_stop(payload):
     if not step:
         return None
     out = _out_for(payload)
-    run = _trusted(out, _recording(out), open_only=False) if out and _guarded(out) else None
+    run = None
+    if out and _guarded(out):
+        run = _outlived(out, step, payload) or _trusted(out, _recording(out), open_only=False)
     folder = _hook_folder(out, run) if run else None
     if folder is None:
         return None
@@ -481,8 +523,33 @@ def on_subagent_stop(payload):
     return None
 
 
+def _outlived(out, step, payload):
+    """The earlier run this agent belongs to, or None for the last run. Only an agent that started before the
+    last run opened can have one: a stopped run of its session that had opened by then, and that has this agent's
+    record already or still waits for an agent of its step. A run with its record comes first, then the newest."""
+    mark = _read(_marker(out))
+    began = _began(payload.get("agent_transcript_path") or "")
+    if began is None or not isinstance(mark, dict) or began >= (mark.get("opened") or 0):
+        return None
+    waiting = None
+    for m in reversed(_stopped(mark.get("earlier"))):
+        run = {"id": m["run"]}
+        session = _read(_dir(out) / m["run"] / "session.json") or {}
+        if began < (m.get("opened") or 0) or session.get("id") != payload.get("session_id"):
+            continue
+        if any(a.get("agent_id") == payload.get("agent_id") for a in _files(out, run, "agent")):
+            waiting = m
+            break
+        if waiting is None and any(s.get("step") == step for s in _files(out, run, "start")):
+            waiting = m
+    for run in _header(out, repair=False)["runs"] if waiting else ():
+        if isinstance(run, dict) and run.get("id") == waiting["run"]:
+            return {**run, "preset": waiting.get("preset"), "settings": waiting.get("settings") or {}}
+    return None
+
+
 def _recording(out):
-    """The run a finishing agent belongs to: the open run, or a run stopped while agents still ran."""
+    """The last run, when a finishing agent can belong to it: it is open, or was stopped while agents ran."""
     run = _last(_header(out, repair=False))
     if run and (run.get("status") == "open" or (run.get("status") == "stopped" and run.get("running"))):
         return run
@@ -497,7 +564,10 @@ def _record(folder, run, step, payload, cost, release=True):
               "dollars": cost["dollars"], "counted": cost["dollars"] if cost["dollars"] is not None else per,
               "models": cost["models"], "efforts": cost["efforts"], "tokens": cost["tokens"],
               "unpriced": cost["unpriced"]}
-    _write(folder / f"agent-{aid}.json", record)
+    path = folder / f"agent-{aid}.json"
+    released = bool((_read(path) or {}).get("released"))  # an agent that ends twice has one start to mark as ended
+    release = release and not released
+    _write(path, {**record, "released": release or released})
     for res in sorted(folder.glob("start-*.json")) if release else ():
         r = _read(res)
         if isinstance(r, dict) and r.get("step") == step:

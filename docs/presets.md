@@ -67,9 +67,9 @@ The run's spend is recorded, and reported against the estimate, but never capped
 
 When a seamreg agent ends, a second hook prices it from its own transcript. `seams spend` and the end of a run list each agent that still ran on another model or effort than the preset (Claude Code can apply a setting the call did not name), and each agent whose cost is not known, which counts at its step's per-packet estimate.
 
-`seams run finish` waits until every agent has finished. `seams run stop` closes the run at once, and each agent still running is recorded when it ends.
+`seams run finish` waits until every agent has finished. `seams run stop` closes the run at once, and each agent still running is recorded under that run when it ends, even if you have started a new run by then.
 
-The hooks act only on a run that `seams run start` opened for this user on this machine. It writes the run's id, preset and settings to a marker in your state folder (`$XDG_STATE_HOME/seamreg`, or `~/.local/state/seamreg`), outside the repo, and the hooks check each start against that copy. A run record a repo commits, or an edit to one, changes nothing.
+The hooks act only on a run that `seams run start` opened for this user on this machine. It writes the run's id, preset, settings and opening time, and any stopped run that still waits for an agent, to a marker in your state folder (`$XDG_STATE_HOME/seamreg`, or `~/.local/state/seamreg`), outside the repo, and the hooks check each start against that copy. A run record a repo commits, or an edit to one, changes nothing.
 
 The check has limits. It covers only the session that started the run's first agent: a seamreg agent started from another session is neither checked nor recorded. It looks for the run in the session's current folder and then upward, and stops at the first folder with a run record or a `seams.json`. So it does not see a run opened with `--root` below that folder, or with `--out` somewhere else. It checks the agents of the four steps, not the tie writer. If the hook itself fails, the call goes through, except when the run record stays locked: then the start is refused, and you start the agent again.
 
