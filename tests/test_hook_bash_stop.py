@@ -184,3 +184,15 @@ def test_stop_names_stale_notes(repo):
     (repo / "api/status.py").write_text("y\n")
     out = stop(repo)
     assert "--notes" in out["reason"]
+
+
+# --- the primitive line -------------------------------------------------------------
+
+def test_bash_and_stop_hooks_name_the_primitive(repo):
+    (repo / "primitives.json").write_text(json.dumps({"primitives_version": 1, "primitives": [
+        {"id": "status", "name": "StatusList", "summary": "The statuses.", "code": ["api/status.py"],
+         "seams": [SEAM["id"]]}]}))
+    assert "primitive: StatusList (api/status.py)" in \
+        bash(repo, "cat web/status.ts")["hookSpecificOutput"]["additionalContext"]
+    (repo / "api/status.py").write_text("changed\n")
+    assert "primitive: StatusList" in stop(repo)["reason"]
