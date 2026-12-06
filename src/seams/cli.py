@@ -512,32 +512,65 @@ def _same_folder(a, b):
         return False
 
 
-def out_problem(args):
-    """(why, what to do) when the output folder is not seamreg's to write in, or None.
+MARK = "*\n"  # the .gitignore that seamreg keeps in its output folder, so the folder is never committed
+# Commands that take --out but do not make the folder when it is missing.
+NO_FOLDER = {"presets", "next", "spend"}
 
-    seamreg writes a .gitignore of "*" in its output folder and clears folders there. In the repo itself,
-    or a folder above it, that would hide every file from git. In git's own folder, or in another repo,
-    it would change files that are not seamreg's. A folder seams cannot list could hold a link that the
-    link check never sees."""
+
+def _ours(out):
+    """True when seamreg may write in the folder `out`: it is missing, empty, or holds seamreg's mark."""
+    try:
+        if not os.listdir(out):
+            return True
+    except (FileNotFoundError, NotADirectoryError):
+        return True  # the command makes the folder, or fails on its own
+    except OSError:
+        return True  # unread_problem names a folder it cannot list
+    mark = out / ".gitignore"  # a link here is refused by the link check
+    try:
+        return mark.read_text(encoding="utf-8") == MARK
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
+def out_problem(args):
+    """Why a typed --out is not seamreg's to write in, or None.
+
+    seamreg writes a .gitignore of "*" in its output folder and clears folders there. In any other folder
+    that would hide the folder from git and could delete files that are not seamreg's. So a typed --out
+    must be missing, empty, or a folder seamreg made. The default .seams-scan is seamreg's by its name."""
+    if not getattr(args, "out", None):
+        return None
+    out, root = Path(os.path.realpath(args.out)), Path(os.path.realpath(args.root))
+    if any(_same_folder(out, d) for d in (root, *root.parents)):
+        return f"{args.out} is the repo or a folder above it"
+    if not _ours(out):
+        return f"{args.out} holds files that seams did not make"
+    return None
+
+
+def unread_problem(args):
+    """The first folder in the output folder that cannot be listed, or None. It could hold a link that
+    the link check never saw. Runs after the link check, so it never walks through a link."""
     if not hasattr(args, "out"):
         return None
-    root = Path(os.path.realpath(args.root))
-    out = Path(os.path.realpath(args.out)) if args.out else root / ".seams-scan"
-    own = "Pass a folder of its own with --out, or leave --out off."
-    if args.out:
-        if any(_same_folder(out, d) for d in (root, *root.parents)):
-            return f"{args.out} is the repo or a folder above it", own
-        if ".git" in (part.casefold() for part in out.parts):
-            return f"{args.out} is in git's own folder", own
-        if os.path.lexists(out / ".git"):
-            return f"{args.out} holds a .git folder, so it is a repo of its own", own
+    out = Path(args.out) if args.out else Path(os.path.realpath(args.root)) / ".seams-scan"
     unread = []
-    for _ in os.walk(out, onerror=lambda e: isinstance(e, PermissionError) and unread.append(e)):
+    for _ in os.walk(out, onerror=unread.append):
         pass
-    if unread:
-        return (f"{unread[0].filename} cannot be read, so seams cannot check it for links",
-                "Make it readable, or pass another folder with --out.")
+    for e in unread:
+        if not (isinstance(e, (FileNotFoundError, NotADirectoryError)) and e.filename == os.fspath(out)):
+            return e.filename
     return None
+
+
+def _claim(args):
+    """Make a typed --out folder and put seamreg's mark in it, so the next command knows it is seamreg's."""
+    if getattr(args, "out", None) and args.command not in NO_FOLDER:
+        out = Path(args.out)
+        if not os.path.lexists(out) or (out.is_dir() and not os.listdir(out)):
+            out.mkdir(parents=True, exist_ok=True)
+            (out / ".gitignore").write_text(MARK, encoding="utf-8")
 
 
 def cmd_mcp(args):
@@ -1071,15 +1104,21 @@ def main(argv=None):
     args = build_parser().parse_args(argv)
     problem = out_problem(args)
     if problem:
-        why, todo = problem
-        print(f"seams: {why}. seams writes a .gitignore and clears folders in its output folder, so it "
-              f"stopped before it changed anything. {todo}", file=sys.stderr)
+        print(f"seams: {problem}. seams writes a .gitignore and clears folders in its output folder, so it "
+              "stopped before it changed anything. Pass a new or empty folder with --out, or leave --out off.",
+              file=sys.stderr)
         return 2
     problem = link_problem(args)
     if problem:
         print(f"seams: {problem}. `seams {args.command}` can write there, so it stopped before it changed anything. "
               "Check where the link points. Then remove it, or name the real file or folder.", file=sys.stderr)
         return 2
+    folder = unread_problem(args)
+    if folder:
+        print(f"seams: {folder} cannot be listed, so seams cannot check it for links, and it stopped before it "
+              "changed anything. Make it readable, or pass another folder with --out.", file=sys.stderr)
+        return 2
+    _claim(args)
     return args.func(args)
 
 
