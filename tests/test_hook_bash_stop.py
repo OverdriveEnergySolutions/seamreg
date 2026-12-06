@@ -194,7 +194,7 @@ def test_stop_names_stale_notes(repo):
 
 def write_map(repo, **over):
     p = {"id": "status", "name": "StatusList", "summary": "The statuses.", "code": ["api/status.py"], "seams": [SEAM["id"]]}
-    (repo / "primitives.json").write_text(json.dumps({"primitives_version": 1, "primitives": [{**p, **over}]}))
+    (repo / "seams.primitives.json").write_text(json.dumps({"primitives_version": 1, "primitives": [{**p, **over}]}))
 
 
 def test_stop_names_a_map_the_check_rejects(repo):
@@ -212,7 +212,7 @@ def test_an_edit_to_the_map_alone_blocks_only_when_it_broke_the_check(repo):
 
 
 def test_bash_and_stop_hooks_name_the_primitive(repo):
-    (repo / "primitives.json").write_text(json.dumps({"primitives_version": 1, "primitives": [
+    (repo / "seams.primitives.json").write_text(json.dumps({"primitives_version": 1, "primitives": [
         {"id": "status", "name": "StatusList", "summary": "The statuses.", "code": ["api/status.py"],
          "seams": [SEAM["id"]]}]}))
     assert "primitive: StatusList (api/status.py)" in \

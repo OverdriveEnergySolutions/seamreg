@@ -915,7 +915,7 @@ def build_parser():
     which.add_argument("--settings", action="store_true",
                        help="print the schema of seams.settings.json, the saved preset, instead")
     which.add_argument("--primitives", action="store_true",
-                       help="print the schema of primitives.json, the map of the repo's primitives, instead")
+                       help="print the schema of seams.primitives.json, the map of the repo's primitives, instead")
     p.add_argument("--write", metavar="PATH", help="write it to PATH instead")
     p.set_defaults(func=cmd_schema)
     return ap

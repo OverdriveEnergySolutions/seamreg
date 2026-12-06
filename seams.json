@@ -337,10 +337,10 @@
           "symbol": "PRIMITIVES_SCHEMA = {"
         },
         {
-          "path": "schema/primitives.schema.json"
+          "path": "schema/seams.primitives.schema.json"
         }
       ],
-      "consequence": "Editors and other tools validate primitives.json against a schema the checker no longer enforces.",
+      "consequence": "Editors and other tools validate seams.primitives.json against a schema the checker no longer enforces.",
       "ties": [
         {
           "path": "tests/test_primitives.py",

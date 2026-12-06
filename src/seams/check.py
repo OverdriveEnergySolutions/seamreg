@@ -16,7 +16,7 @@ This check fails when:
 A pass proves that every listed copy and tie still exists. It cannot find a
 copy that nobody listed, so a pass never means the registry is complete.
 
-An optional primitives.json beside seams.json maps the repo's primitives: the
+An optional seams.primitives.json beside seams.json maps the repo's primitives: the
 modules other code should reuse. A primitive can name the seams whose knowledge
 it holds. The check fails when that file breaks its schema, names a path that
 matches nothing, or names a seam that does not exist. The hooks, notes, lookups
@@ -25,7 +25,7 @@ agent reuses it instead of adding a copy.
 
 It also answers a second question for a change: which seams does it touch,
 and which of their copies did it leave alone? That lookup reads only
-seams.json, primitives.json and the list of changed files, never the whole
+seams.json, seams.primitives.json and the list of changed files, never the whole
 tree, so it is fast enough for a hook on every edit.
 
 This file uses only the standard library and imports nothing from the seams
@@ -235,11 +235,11 @@ def settings_errors(root):
 
 
 # --- the primitives map ---------------------------------------------------
-# primitives.json is optional, and a separate file, so a repo whose copy of this checker is older
+# seams.primitives.json is optional, and a separate file, so a repo whose copy of this checker is older
 # never sees it (docs/decisions/0004-primitives-file.md). A primitive is a module, component or data
 # definition that other code imports. Its `seams` are the seams whose knowledge it holds, or should.
 
-PRIMITIVES = "primitives.json"
+PRIMITIVES = "seams.primitives.json"
 _SLUG = "^[a-z0-9]+(-[a-z0-9]+)*$"
 
 PRIMITIVES_SCHEMA = {
@@ -280,7 +280,7 @@ PRIMITIVES_SCHEMA = {
 
 
 def _load_primitives(root):
-    """(data, [errors]) for <root>/primitives.json. (None, []) when there is no file."""
+    """(data, [errors]) for <root>/seams.primitives.json. (None, []) when there is no file."""
     path = Path(root) / PRIMITIVES
     if not path.is_file():
         return None, []
@@ -298,7 +298,7 @@ def _load_primitives(root):
 
 
 def primitives_errors(root, registry):
-    """Problems with <root>/primitives.json against the repo and `registry`. No file means no problems."""
+    """Problems with <root>/seams.primitives.json against the repo and `registry`. No file means no problems."""
     data, errors = _load_primitives(root)
     if data is None or validate_errors(registry):
         return errors  # check() names what is wrong with a broken registry
@@ -332,7 +332,7 @@ def primitives_errors(root, registry):
 
 
 def primitives_for(root):
-    """{seam id: primitive} from <root>/primitives.json. Empty when the file is missing or broken:
+    """{seam id: primitive} from <root>/seams.primitives.json. Empty when the file is missing or broken:
     a hook must never fail because of it, and the plain check reports the problem."""
     try:
         data, _ = _load_primitives(root)

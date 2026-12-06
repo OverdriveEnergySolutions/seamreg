@@ -1,4 +1,4 @@
-"""The primitives map: primitives.json, its check, and the line every answer about a linked seam carries."""
+"""The primitives map: seams.primitives.json, its check, and the line every answer about a linked seam carries."""
 from __future__ import annotations
 
 import json
@@ -29,7 +29,7 @@ def repo(tmp_path, prims=None, seams=None):
         (tmp_path / "app" / f).write_text("x\n")
     (tmp_path / "seams.json").write_text(json.dumps({"schema_version": 1, "seams": seams or [seam("statuses")]}))
     if prims is not None:
-        (tmp_path / "primitives.json").write_text(json.dumps({"primitives_version": 1, "primitives": prims}))
+        (tmp_path / "seams.primitives.json").write_text(json.dumps({"primitives_version": 1, "primitives": prims}))
     return tmp_path
 
 
@@ -40,10 +40,10 @@ def errors(root):
 def test_no_file_is_fine_and_a_good_file_passes(tmp_path, capsys):
     root = repo(tmp_path)
     assert errors(root) == []
-    (root / "primitives.json").write_text(json.dumps({"primitives_version": 1, "primitives": [prim()]}))
+    (root / "seams.primitives.json").write_text(json.dumps({"primitives_version": 1, "primitives": [prim()]}))
     assert errors(root) == []
     assert check.main(["--root", str(root)]) == 0
-    assert "1 primitives in primitives.json still exist" in capsys.readouterr().out
+    assert "1 primitives in seams.primitives.json still exist" in capsys.readouterr().out
 
 
 def test_a_folder_or_a_glob_is_a_home(tmp_path):
@@ -65,11 +65,11 @@ def test_the_check_names_each_problem(tmp_path, capsys):
 
 def test_a_bad_file_fails_the_check_but_never_the_hook(tmp_path, capsys):
     root = repo(tmp_path)
-    (root / "primitives.json").write_text(json.dumps({"primitives_version": 1, "primitives": [{"id": "x"}]}))
+    (root / "seams.primitives.json").write_text(json.dumps({"primitives_version": 1, "primitives": [{"id": "x"}]}))
     assert check.main(["--root", str(root)]) == 1
-    assert "primitives.json" in capsys.readouterr().out
+    assert "seams.primitives.json" in capsys.readouterr().out
     assert check.primitives_for(root) == {}
-    (root / "primitives.json").write_text("{not json")
+    (root / "seams.primitives.json").write_text("{not json")
     assert check.primitives_for(root) == {}
     out = check.run_hook(json.dumps({"tool_name": "Edit", "tool_input": {"file_path": str(root / "app/a.py")}}),
                          root)
@@ -112,7 +112,7 @@ def test_notes_carry_the_primitive_and_go_stale_when_it_changes(tmp_path, capsys
     assert "primitive: OrderStatus" in (root / ".claude/rules/seams/statuses.md").read_text()
     assert "Primitive: OrderStatus (`app/status.py`), reuse it." in (root / "CLAUDE.md").read_text()
     assert check.main(["--root", str(root)]) == 0
-    (root / "primitives.json").write_text(json.dumps({"primitives_version": 1,
+    (root / "seams.primitives.json").write_text(json.dumps({"primitives_version": 1,
                                                       "primitives": [prim(name="Status")]}))
     assert check.main(["--root", str(root)]) == 1
     assert "out of date" in capsys.readouterr().out
@@ -125,8 +125,8 @@ def test_primitives_never_enter_the_registry_schema():
 
 
 def test_committed_primitives_schema_matches_generated(capsys):
-    committed = json.loads((ROOT / "schema/primitives.schema.json").read_text())
-    assert committed == check.PRIMITIVES_SCHEMA, "run: seams schema --primitives --write schema/primitives.schema.json"
+    committed = json.loads((ROOT / "schema/seams.primitives.schema.json").read_text())
+    assert committed == check.PRIMITIVES_SCHEMA, "run: seams schema --primitives --write schema/seams.primitives.schema.json"
     assert cli.main(["schema", "--primitives"]) == 0
     assert json.loads(capsys.readouterr().out) == check.PRIMITIVES_SCHEMA
 
@@ -162,9 +162,9 @@ def test_a_broken_map_leaves_the_notes_alone(tmp_path, capsys):
     before = note.read_text()
     for text in (json.dumps({"primitives_version": 1, "primitives": [prim(owner="me")]}), "{not json",
                  json.dumps({"primitives_version": 1, "primitives": [prim(code=["app/gone.py"])]})):
-        (root / "primitives.json").write_text(text)
+        (root / "seams.primitives.json").write_text(text)
         assert check.main(["--root", str(root), "--notes"]) == 1
-        assert "primitives.json" in capsys.readouterr().out
+        assert "seams.primitives.json" in capsys.readouterr().out
         assert note.read_text() == before
 
 
@@ -182,7 +182,7 @@ def test_mcp_check_and_get_know_the_map(tmp_path):
     assert check.mcp_call(root, "seams_check", {}).startswith("seams: ok")
     entry, line = check.mcp_call(root, "seams_get", {"id": "statuses"}).split("\n\n")
     assert json.loads(entry) == seam("statuses") and line.startswith("primitive: OrderStatus (app/status.py)")
-    (root / "primitives.json").write_text(json.dumps({"primitives_version": 1, "primitives": [prim(code=["app/gone.py"])]}))
+    (root / "seams.primitives.json").write_text(json.dumps({"primitives_version": 1, "primitives": [prim(code=["app/gone.py"])]}))
     assert "app/gone.py" in check.mcp_call(root, "seams_check", {})
 
 
@@ -228,3 +228,9 @@ def test_a_verdict_packet_names_the_primitive(tmp_path):
 def test_schema_prints_one_schema_at_a_time():
     with pytest.raises(SystemExit):
         cli.main(["schema", "--settings", "--primitives"])
+
+
+def test_a_repos_own_primitives_json_is_not_the_map(tmp_path):
+    root = repo(tmp_path)
+    (root / "primitives.json").write_text(json.dumps({"color": {"red": "#f00"}, "spacing": {"1": "4px"}}))
+    assert check.main(["--root", str(root)]) == 0

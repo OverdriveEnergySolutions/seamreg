@@ -15,9 +15,11 @@ until the team replaces its copy. The checker also cannot read YAML (record
 
 ## Decision
 
-Primitives go in `primitives.json` beside `seams.json`, in JSON. A primitive
+Primitives go in `seams.primitives.json` beside `seams.json`, in JSON. A primitive
 lists the ids of its seams. The link lives on the primitive, so `seams.json`
 and its schema do not change. Do not add a primitives field to `seams.json`.
+The name starts with `seams.`, like `seams.settings.json`, because a repo can
+already have its own `primitives.json`, such as a file of design tokens.
 
 ## Consequences
 

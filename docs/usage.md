@@ -51,7 +51,7 @@ The full format is [`schema/seams.schema.json`](../schema/seams.schema.json).
 - an entry does not match the schema, or two entries share an id,
 - a path is absolute, leaves the repo, or matches no file,
 - a listed `symbol` or tie `test` name no longer appears in its file,
-- `primitives.json` or `seams.settings.json` exists and does not match its schema,
+- `seams.primitives.json` or `seams.settings.json` exists and does not match its schema,
 - a primitive names a path that matches nothing, or a seam that does not exist or already has a primitive,
 - the notes are out of date.
 
@@ -75,7 +75,7 @@ seam 'order-status-names' (risk medium): Order status names
   tie: tests/test_status_parity.py (test_status_names_match), covers all
 ```
 
-This lookup reads only `seams.json`, `primitives.json` and the list of changed files, so it is fast enough to run on every edit. Use it in three places. [`src/seams/snippets/`](../src/seams/snippets/) has each snippet.
+This lookup reads only `seams.json`, `seams.primitives.json` and the list of changed files, so it is fast enough to run on every edit. Use it in three places. [`src/seams/snippets/`](../src/seams/snippets/) has each snippet.
 
 - **Claude Code hooks.** Before the agent edits one copy, it hears about the others, so it can change all of them in the same edit. The hook also reads Bash commands, because an agent in auto mode often edits with `sed` or a heredoc and never calls Edit or Read. When the agent tries to finish, a Stop hook stops it once: it names any copy left behind, and asks the agent to add any unlisted copy it found to `seams.json`, even one it left alone. It counts the branch's commits too, so it still works when the agent commits before it finishes. ([`claude-code-settings.json`](../src/seams/snippets/claude-code-settings.json))
 - **A commit check**, for edits made without an agent: a pre-commit framework hook ([`pre-commit.yaml`](../src/seams/snippets/pre-commit.yaml)) or lines for a plain git hook ([`git-hook.sh`](../src/seams/snippets/git-hook.sh)).
@@ -125,7 +125,7 @@ Some things to know:
 
 Saved presets live in their own file, `seams.settings.json`, not in `seams.json`, so an older checker copy in CI never sees them. [presets.md](presets.md#saving-a-preset) explains it.
 
-When the notes fall behind `seams.json` or `primitives.json`, the plain check fails in CI. When you drop a value from `"notes"`, `seams notes` removes its notes. It never touches a file it did not write.
+When the notes fall behind `seams.json` or `seams.primitives.json`, the plain check fails in CI. When you drop a value from `"notes"`, `seams notes` removes its notes. It never touches a file it did not write.
 
 The full loop:
 
