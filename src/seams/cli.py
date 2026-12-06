@@ -485,13 +485,14 @@ def _spend_notes(st):
 
 def cmd_spend(args):
     from seams import spend
-    st = spend.state(_out(args))
+    out = _out(args)
+    st = spend.state(out, spend.last_run(out))
     if args.json:
         print(json.dumps(st, indent=1))
     elif st["run"] is None:
-        print("No run is open.")
+        print("No run is recorded.")
     else:
-        print(f"run {st['run']} ({st['preset']}): ${st['recorded']:,.2f} spent against an estimate of "
+        print(f"run {st['run']} ({st['preset']}, {st['status']}): ${st['recorded']:,.2f} spent against an estimate of "
               f"{_dollars(st['estimate'])}, {len(st['agents'])} agent(s) finished" + _spend_notes(st) + ".")
     return 0
 
@@ -828,7 +829,7 @@ def build_parser():
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_run)
 
-    p = sub.add_parser("spend", help="the open run's spend so far, against its estimate")
+    p = sub.add_parser("spend", help="the last run's spend against its estimate, open or closed")
     p.add_argument("--root", default=".")
     p.add_argument("--out", help="the scan's output folder (default: <root>/.seams-scan)")
     p.add_argument("--json", action="store_true")

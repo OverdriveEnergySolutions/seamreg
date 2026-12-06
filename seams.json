@@ -300,11 +300,6 @@
         }
       ],
       "consequence": "A user trusts the hook to stop a call it lets through, and pays for an agent at the wrong model or effort.",
-      "drift": {
-        "text": "The module docstring of src/seams/spend.py says any hook error leaves the call allowed, but a run record that stays locked refuses the start (the TimeoutError branch). skills/seams-review/SKILL.md says CLAUDE_CODE_EFFORT_LEVEL overrides every preset effort, and does not say that the hook then refuses the start.",
-        "source": "confirmed",
-        "seen": "2026-12-06"
-      },
       "risk": "medium"
     },
     {
