@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -350,6 +351,123 @@ def cmd_verify(args):
 
 def _out(args):
     return Path(args.out) if args.out else Path(args.root) / ".seams-scan"
+
+
+# The files in the repo, outside the output folder, that each command can write (merge with --apply, and
+# verify, rerate and tie with --collect). A command that is not here is held to both, and a test fails
+# until it is listed.
+WRITES = {
+    "init": (checker.REGISTRY,), "baseline": ("seams.baseline.json",),
+    "merge": (checker.REGISTRY, "seams.baseline.json"), "apply": (checker.REGISTRY, "seams.baseline.json"),
+    "verify": (checker.REGISTRY,), "rerate": (checker.REGISTRY,), "tie": (checker.REGISTRY,),
+    "scan": (), "split": (), "report-miss": (), "looked-at": (), "presets": (), "run": (), "spend": (), "next": (),
+    "triage": (),
+}
+
+
+def _within(path, folder):
+    return path == folder or folder in path.parents
+
+
+def _steps(path):
+    """(where an absolute path starts, its parts). On POSIX "//x" is "/x", though pathlib keeps the two apart."""
+    path = Path(path)
+    return Path("/" if os.name == "posix" else path.anchor), list(path.parts[1:])
+
+
+def _repo_link(path, root=None):
+    """(link, repo) for the first link that opening `path` goes through and a repo could have shipped, or None.
+
+    That is a link inside any git work tree, or inside `root` when there is no git. Any other link is the
+    user's own and is followed. Goes one step at a time, the way the system does."""
+    (here, parts), hops = _steps(os.path.join(os.getcwd(), path)), 0
+    todo = parts[::-1]
+    while todo:
+        part = todo.pop()
+        if part == "..":
+            here = here.parent
+            continue
+        step = here / part
+        if not os.path.islink(step):
+            here = step
+            continue
+        repo = next((d for d in (here, *here.parents) if os.path.lexists(d / ".git")), None)
+        if repo is None and root and _within(here, root):
+            repo = root
+        hops += 1
+        if repo or hops > 40:  # 40: a loop
+            return step, repo
+        target = os.readlink(step)
+        if os.path.isabs(target):
+            here, parts = _steps(target)
+        else:
+            parts = list(Path(target).parts)
+        todo += parts[::-1]
+    return None
+
+
+def _escape(path, root=None, same_name=False):
+    """Why writing to `path` could land outside the repo through a link the repo holds, or None. With
+    `same_name`, a place outside `root` but in the same repo counts only for a file of the same name: a
+    package can share the registry at the top of its repo, and no other file there is safe to overwrite."""
+    found = _repo_link(path, root)
+    if not found:
+        return None
+    link, repo = found
+    real = Path(os.path.realpath(path))
+    if os.path.islink(real):
+        return f"{path} goes through {link}, a link that leads nowhere"
+    if root and _within(real, root):
+        home = root
+    elif repo and _within(real, repo) and (not same_name or real.name == Path(path).name):
+        home = repo
+    else:
+        return f"{path} leads outside the repo through the link {link}"
+    if ".git" in (part.lower() for part in real.relative_to(home).parts):
+        return f"{path} leads into git's own folder through the link {link}"
+    return None
+
+
+def link_problem(args):
+    """Why this command could write or delete files outside the repo through a link, or None.
+
+    A repo can commit its own .seams-scan, with links in it that point anywhere. Every command that
+    takes --out writes there, and several first delete what an earlier run left. seamreg never makes a
+    link in that folder, so any link in it, or inside a repo on the way to it, stops the command. The
+    files seamreg writes in the repo itself may be links, but only to a place inside the repo. Without
+    git, the repo is the --root folder. A link outside every repo is the user's own."""
+    if args.func is cmd_schema:
+        return _escape(args.write) if args.write else None
+    has_out = hasattr(args, "out")
+    if not has_out and args.func not in (cmd_init, cmd_notes):
+        return None
+    problem = _escape(args.root)
+    if problem:
+        return problem
+    root = Path(os.path.realpath(args.root))
+    files = [root / args.checker] if args.func is cmd_init else []
+    if args.func is not cmd_notes and getattr(args, "apply", True) and getattr(args, "collect", True):
+        for name in WRITES.get(args.command, (checker.REGISTRY, "seams.baseline.json")):
+            path = root / name
+            if name == checker.REGISTRY and getattr(args, "registry", None):
+                path = Path(args.registry)
+            if args.func is not cmd_init or not path.exists():  # init keeps a registry that exists
+                files.append(path)
+    for path in files:
+        problem = _escape(path, root, same_name=True)
+        if problem:
+            return problem
+    if not has_out:
+        return None
+    out = Path(args.out) if args.out else root / ".seams-scan"
+    found = _repo_link(out, root)
+    if found:
+        return f"{found[0]} is a link"
+    for folder, dirs, names in os.walk(out):  # does not go into linked folders
+        for name in sorted(dirs + names):
+            if os.path.islink(os.path.join(folder, name)):
+                return f"{Path(folder) / name} is a link"
+    return None
 
 
 def cmd_mcp(args):
@@ -872,6 +990,11 @@ def build_parser():
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
+    problem = link_problem(args)
+    if problem:
+        print(f"seams: {problem}. `seams {args.command}` can write there, so it stopped before it changed anything. "
+              "Check where the link points. Then remove it, or name the real file or folder.", file=sys.stderr)
+        return 2
     return args.func(args)
 
 
