@@ -96,6 +96,12 @@
         },
         {
           "path": ".github/pull_request_template.md"
+        },
+        {
+          "path": "docs/presets.md"
+        },
+        {
+          "path": "docs/decisions/0001-checker-standard-library-only.md"
         }
       ],
       "consequence": "An agent following the skill runs a command that does not exist.",
@@ -104,7 +110,7 @@
           "path": "tests/test_own_seams.py",
           "test": "test_documented_commands_exist",
           "covers": "partial",
-          "note": "Checks that the docs name only real commands. It does not check that every command is documented."
+          "note": "Checks that the docs name only real commands. It does not check that every command is documented. It reads only a command right after a backtick, not one in a code block."
         }
       ],
       "risk": "low"
@@ -249,16 +255,67 @@
         {
           "path": "docs/decisions/README.md",
           "symbol": "not capped"
+        },
+        {
+          "path": "bench/session.sh",
+          "symbol": "Run every step of the preset even past the estimate"
+        },
+        {
+          "path": "bench/README.md",
+          "symbol": "even past the estimate"
         }
       ],
       "consequence": "A user reads that a run stops at its estimate, approves a run on that basis, and pays more than the estimate.",
+      "risk": "medium",
+      "ties": [
+        {
+          "path": "tests/test_own_seams.py",
+          "test": "test_no_copy_says_a_run_stops_at_its_estimate",
+          "covers": "partial",
+          "note": "Fails if any copy brings back the old sentence that a run stops and asks at its estimate. It does not catch other wording."
+        }
+      ]
+    },
+    {
+      "id": "effort-hook-behavior",
+      "title": "What the model and effort hook refuses",
+      "kind": "contract",
+      "must_agree": "The docs and the review skill say what the start hook really refuses, what it lets through, and what it does when CLAUDE_CODE_EFFORT_LEVEL is set.",
+      "copies": [
+        {
+          "path": "src/seams/spend.py",
+          "symbol": "def mismatch("
+        },
+        {
+          "path": "hooks/hooks.json",
+          "symbol": "\"description\""
+        },
+        {
+          "path": "skills/seams-review/SKILL.md",
+          "symbol": "CLAUDE_CODE_EFFORT_LEVEL"
+        },
+        {
+          "path": "docs/presets.md",
+          "symbol": "The check has limits."
+        },
+        {
+          "path": "docs/decisions/0003-two-presets.md",
+          "symbol": "lists its limits"
+        }
+      ],
+      "consequence": "A user trusts the hook to stop a call it lets through, and pays for an agent at the wrong model or effort.",
+      "drift": {
+        "text": "The module docstring of src/seams/spend.py says any hook error leaves the call allowed, but a run record that stays locked refuses the start (the TimeoutError branch). skills/seams-review/SKILL.md says CLAUDE_CODE_EFFORT_LEVEL overrides every preset effort, and does not say that the hook then refuses the start.",
+        "source": "confirmed",
+        "seen": "2026-12-06"
+      },
       "risk": "medium"
     },
     {
       "id": "verify-commands",
       "title": "The commands that verify a change",
       "kind": "convention",
-      "must_agree": "CLAUDE.md and CONTRIBUTING.md name the same checks that CI runs: pytest, then src/seams/check.py.",
+      "must_agree": "CLAUDE.md and CONTRIBUTING.md name the checks CI runs: pytest, then src/seams/check.py.",
       "copies": [
         {
           "path": ".github/workflows/ci.yml",
@@ -274,7 +331,15 @@
         }
       ],
       "consequence": "An agent runs fewer checks than CI, reports a change as verified, and CI fails on the PR.",
-      "risk": "low"
+      "risk": "low",
+      "ties": [
+        {
+          "path": "tests/test_own_seams.py",
+          "test": "test_verify_commands_match_ci",
+          "covers": "partial",
+          "note": "Fails when a doc drops a command or CI's `run` steps change. It does not read a step that only `uses` an action, or the lines of a multi-line step. It reads only ci.yml."
+        }
+      ]
     },
     {
       "id": "decision-index",
@@ -286,6 +351,10 @@
           "path": "docs/decisions/README.md"
         },
         {
+          "path": "docs/decisions/0*.md",
+          "note": "Every record, so a new one is a copy as soon as it exists."
+        },
+        {
           "path": "docs/decisions/0001-checker-standard-library-only.md"
         },
         {
@@ -293,6 +362,13 @@
         },
         {
           "path": "docs/decisions/0003-two-presets.md"
+        }
+      ],
+      "ties": [
+        {
+          "path": "tests/test_own_seams.py",
+          "test": "test_decision_index_matches_records",
+          "covers": "all"
         }
       ],
       "consequence": "An agent reads only the In force list, so it follows a superseded record or misses a new one.",

@@ -11,6 +11,8 @@ deepened: 2026-11-20
 
 # Default Presets and Tuning - Plan
 
+> **Replaced in part on 2026-11-21: there is no spend ceiling.** The hook enforces each step's model and effort instead, and spend is reported against the estimate, never capped (Key Decisions). Every requirement, example, decision and unit below that stops, refuses or raises at a ceiling is replaced. The hook also does not make a step's second agent wait for its first: the skill does that for the review. `docs/presets.md` describes what shipped.
+
 ## Goal Capsule
 
 - **Objective:** A team adopting seamreg chooses an informed level of spend before its first paid run, gets the measured best value at that level, and keeps using seamreg afterwards without cost surprises.

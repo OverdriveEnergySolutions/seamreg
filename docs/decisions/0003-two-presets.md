@@ -1,7 +1,7 @@
 # 0003: Two presets, with model and effort enforced
 
 Status: accepted
-Date: 2026-11-21, merged in PR #2. Recorded 2026-12-06.
+Date: decided 2026-11-21, merged 2026-11-23 in PR #2. Recorded 2026-12-06.
 
 ## Context
 
@@ -21,9 +21,10 @@ registry.
 
 ## Consequences
 
-A run cannot drift to the wrong model or effort. A run can cost more than its
-estimate, and the skill reports that and goes on. A first run costs about $30
-on a 555-file repo, which some users will not pay.
+The hook catches a call that names the wrong model or effort before it costs
+money. It does not catch every case: `docs/presets.md` lists its limits. A run
+can cost more than its estimate, and the skill reports that and goes on. A
+first run costs about $30 on a 555-file repo, which some users will not pay.
 
 ## Revisit if
 
