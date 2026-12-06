@@ -552,13 +552,34 @@ def _same_folder(a, b):
         return False
 
 
-MARK = "*\n"  # the .gitignore that seamreg keeps in its output folder, so the folder is never committed
-# Commands that take --out but do not make the folder when it is missing.
-NO_FOLDER = {"presets", "next", "spend"}
+from seams.scan import MARK  # noqa: E402
+
+# Commands that only read the output folder, so a folder in it that cannot be listed does not stop them.
+# spend is not here: it can repair its run record.
+ONLY_READ = {"presets", "next"}
 
 
-def _ours(out):
-    """True when seamreg may write in the folder `out`: it is missing, empty, or holds seamreg's mark."""
+def _default_out(args):
+    return Path(os.path.realpath(args.root)) / ".seams-scan"
+
+
+def _marked(out):
+    """True when `out` holds seamreg's .gitignore. Looks before it reads, and reads only a few bytes, so a
+    link, a device or a pipe in its place can neither hang nor fill memory."""
+    import stat
+    mark = out / ".gitignore"
+    try:
+        if not stat.S_ISREG(os.lstat(mark).st_mode):
+            return False
+        with open(mark, "rb") as fh:
+            return fh.read(len(MARK) + 1) == MARK.encode()
+    except OSError:
+        return False
+
+
+def _ours(out, args):
+    """True when seamreg may write in the folder `out`: it is missing, empty, holds seamreg's mark, or is
+    the default .seams-scan, which is seamreg's by its name."""
     try:
         if not os.listdir(out):
             return True
@@ -566,11 +587,7 @@ def _ours(out):
         return True  # the command makes the folder, or fails on its own
     except OSError:
         return True  # unread_problem names a folder it cannot list
-    mark = out / ".gitignore"  # a link here is refused by the link check
-    try:
-        return mark.read_text(encoding="utf-8") == MARK
-    except (OSError, UnicodeDecodeError):
-        return False
+    return _marked(out) or _same_folder(out, _default_out(args))
 
 
 def out_problem(args):
@@ -581,10 +598,12 @@ def out_problem(args):
     must be missing, empty, or a folder seamreg made. The default .seams-scan is seamreg's by its name."""
     if not getattr(args, "out", None):
         return None
+    if os.path.islink(args.out) and not os.path.exists(args.out):
+        return f"{args.out} is a link to a folder that does not exist"
     out, root = Path(os.path.realpath(args.out)), Path(os.path.realpath(args.root))
     if any(_same_folder(out, d) for d in (root, *root.parents)):
         return f"{args.out} is the repo or a folder above it"
-    if not _ours(out):
+    if not _ours(out, args):
         return f"{args.out} holds files that seams did not make"
     return None
 
@@ -592,9 +611,9 @@ def out_problem(args):
 def unread_problem(args):
     """The first folder in the output folder that cannot be listed, or None. It could hold a link that
     the link check never saw. Runs after the link check, so it never walks through a link."""
-    if not hasattr(args, "out"):
+    if not hasattr(args, "out") or args.command in ONLY_READ:
         return None
-    out = Path(args.out) if args.out else Path(os.path.realpath(args.root)) / ".seams-scan"
+    out = Path(args.out) if args.out else _default_out(args)
     unread = []
     for _ in os.walk(out, onerror=unread.append):
         pass
@@ -604,13 +623,12 @@ def unread_problem(args):
     return None
 
 
-def _claim(args):
-    """Make a typed --out folder and put seamreg's mark in it, so the next command knows it is seamreg's."""
-    if getattr(args, "out", None) and args.command not in NO_FOLDER:
-        out = Path(args.out)
-        if not os.path.lexists(out) or (out.is_dir() and not os.listdir(out)):
-            out.mkdir(parents=True, exist_ok=True)
-            (out / ".gitignore").write_text(MARK, encoding="utf-8")
+def _mark(out):
+    """After a command ran: put seamreg's mark in an output folder that has none, so the next command
+    knows the folder is seamreg's. out_problem let the command run, so the folder was missing, empty,
+    marked or the default .seams-scan. A command that failed before it made the folder leaves none."""
+    if os.path.isdir(out) and not os.path.islink(out) and not os.path.lexists(out / ".gitignore"):
+        (out / ".gitignore").write_text(MARK, encoding="utf-8")
 
 
 def cmd_mcp(args):
@@ -1161,8 +1179,11 @@ def main(argv=None):
         print(f"seams: {folder} cannot be listed, so seams cannot check it for links, and it stopped before it "
               "changed anything. Make it readable, or pass another folder with --out.", file=sys.stderr)
         return 2
-    _claim(args)
-    return args.func(args)
+    if not hasattr(args, "out"):
+        return args.func(args)
+    code = args.func(args)
+    _mark(Path(args.out) if args.out else _default_out(args))
+    return code
 
 
 if __name__ == "__main__":
