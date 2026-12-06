@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
 import json
 import os
 
@@ -349,6 +348,70 @@ def test_a_new_or_empty_folder_becomes_seams_own(repo, tmp_path, capsys):
     assert not (tmp_path / "unmade").exists()
 
 
+@pytest.mark.parametrize("command", [["split"], ["merge"], ["baseline"]])  # rerate --collect crashes here on main already
+def test_a_command_that_fails_before_it_writes_leaves_no_folder(repo, tmp_path, capsys, command):
+    root, _ = repo
+    assert cli.main([*command, "--root", str(root), "--out", str(tmp_path / "typo")]) != 0
+    assert not (tmp_path / "typo").exists()
+
+
+def test_the_default_folder_is_seams_own_even_when_typed(repo, monkeypatch, capsys):
+    root, _ = repo
+    monkeypatch.chdir(root)
+    assert cli.main(["looked-at", "."]) == 0
+    assert (root / ".seams-scan/.gitignore").read_text() == "*\n"
+    (root / ".seams-scan/.gitignore").unlink()  # a folder an older seamreg made, with no mark
+    assert cli.main(["scan", "--out", ".seams-scan"]) == 0, capsys.readouterr().err
+
+
+@pytest.mark.parametrize("kind", ["fifo", "link to a big file", "longer text"])
+def test_only_a_small_plain_mark_counts(repo, tmp_path, kind):
+    root, _ = repo
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "x").write_text("x\n")
+    if kind == "fifo":
+        os.mkfifo(out / ".gitignore")
+    elif kind == "link to a big file":
+        (tmp_path / "big").write_text("*\n" + "x" * 100000)
+        (out / ".gitignore").symlink_to(tmp_path / "big")
+    else:
+        (out / ".gitignore").write_text("*\nmore\n")
+    import signal
+    def hung(*_):
+        raise AssertionError("seams opened the pipe and waited on it")
+    old = signal.signal(signal.SIGALRM, hung)
+    signal.alarm(10)  # a fifo that seams opens blocks forever: fail, do not hang the run
+    try:
+        assert cli.main(["scan", "--root", str(root), "--out", str(out)]) == 2
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
+
+
+def test_the_mark_is_the_text_scan_writes(repo, tmp_path):
+    from seams import scan
+    root, _ = repo
+    assert cli.main(["scan", "--root", str(root), "--out", str(tmp_path / "o")]) == 0
+    assert (tmp_path / "o/.gitignore").read_text() == scan.MARK == cli.MARK
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs a folder this user cannot list")
+def test_commands_that_only_read_are_not_stopped_by_a_folder_they_cannot_list(repo, capsys):
+    root, _ = repo
+    cli.main(["scan", "--root", str(root)])
+    locked = root / ".seams-scan/reviews"
+    locked.mkdir()
+    locked.chmod(0o300)
+    try:
+        for command in sorted(cli.ONLY_READ):
+            cli.main([command, "--root", str(root)])
+            assert "cannot be listed" not in capsys.readouterr().err
+        assert cli.main(["split", "--root", str(root)]) == 2
+    finally:
+        locked.chmod(0o700)
+
+
 def test_a_mark_that_is_a_link_does_not_count(repo, tmp_path):
     root, _ = repo
     (tmp_path / "mark").write_text("*\n")
@@ -377,7 +440,7 @@ def test_the_repo_named_another_way_is_still_the_repo(repo, monkeypatch, capsys)
     folder stands in for the other name."""
     root, _ = repo
     real_samefile = os.path.samefile
-    other = root.parent / "REPO"
+    other = root.parent / "stand-in"  # not REPO: on a disk that ignores case, that is the repo itself
     other.mkdir()
     def samefile(a, b):
         return real_samefile(root if os.path.realpath(a) == os.path.realpath(other) else a, b)
@@ -395,7 +458,15 @@ def test_an_out_that_is_not_a_folder_is_not_called_unreadable(repo, tmp_path, ca
     else:
         out.symlink_to(tmp_path / "gone")
     args = cli.build_parser().parse_args(["scan", "--root", str(root), "--out", str(out)])
-    assert cli.out_problem(args) is None and cli.unread_problem(args) is None
+    assert cli.unread_problem(args) is None
+    if kind == "file":
+        assert cli.out_problem(args) is None
+        with pytest.raises((FileExistsError, NotADirectoryError)):  # scan's own error: not a folder
+            cli.main(["scan", "--root", str(root), "--out", str(out)])
+    else:
+        assert cli.main(["scan", "--root", str(root), "--out", str(out)]) == 2
+        assert "a link to a folder that does not exist" in capsys.readouterr().err
+    assert not (tmp_path / "gone").exists()
 
 
 def test_a_link_with_a_common_folder_name_still_counts(repo, capsys):
