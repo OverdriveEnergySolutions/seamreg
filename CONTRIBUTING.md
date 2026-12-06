@@ -95,6 +95,7 @@ says how. To ask us to run a benchmark instead, open an issue with the **Benchma
 ```sh
 git clone https://github.com/OverdriveEnergySolutions/seamreg && cd seamreg
 uv run pytest -q          # or: pip install pytest && PYTHONPATH=src python3 -m pytest -q
+uv run python src/seams/check.py   # the registry check that CI also runs
 ```
 
 Some rules the code keeps:

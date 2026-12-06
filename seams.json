@@ -90,6 +90,12 @@
         },
         {
           "path": "CONTRIBUTING.md"
+        },
+        {
+          "path": "CLAUDE.md"
+        },
+        {
+          "path": ".github/pull_request_template.md"
         }
       ],
       "consequence": "An agent following the skill runs a command that does not exist.",
@@ -213,6 +219,50 @@
         }
       ],
       "risk": "medium"
+    },
+    {
+      "id": "verify-commands",
+      "title": "The commands that verify a change",
+      "kind": "convention",
+      "must_agree": "CLAUDE.md and CONTRIBUTING.md name the same checks that CI runs: pytest, then src/seams/check.py.",
+      "copies": [
+        {
+          "path": ".github/workflows/ci.yml",
+          "symbol": "python src/seams/check.py"
+        },
+        {
+          "path": "CLAUDE.md",
+          "symbol": "uv run python src/seams/check.py"
+        },
+        {
+          "path": "CONTRIBUTING.md",
+          "symbol": "uv run python src/seams/check.py"
+        }
+      ],
+      "consequence": "An agent runs fewer checks than CI, reports a change as verified, and CI fails on the PR.",
+      "risk": "low"
+    },
+    {
+      "id": "decision-index",
+      "title": "Decision records and their index",
+      "kind": "mirror",
+      "must_agree": "Each record in docs/decisions/ is listed once in its README, under In force or Superseded to match its Status line.",
+      "copies": [
+        {
+          "path": "docs/decisions/README.md"
+        },
+        {
+          "path": "docs/decisions/0001-checker-standard-library-only.md"
+        },
+        {
+          "path": "docs/decisions/0002-python-3-9-floor.md"
+        },
+        {
+          "path": "docs/decisions/0003-two-presets.md"
+        }
+      ],
+      "consequence": "An agent reads only the In force list, so it follows a superseded record or misses a new one.",
+      "risk": "low"
     }
   ]
 }
