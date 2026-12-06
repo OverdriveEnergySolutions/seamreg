@@ -23,7 +23,8 @@ session's agents count: the first allowed start binds the run to that session.
 
 The plugin's hooks run this file by its path, `python3 -I <plugin>/src/seams/spend.py <event>`: a hook
 starts inside the target repo, and isolated mode keeps that repo's files off the import path. The hooks
-never fail a session: any error leaves the call allowed and the record unchanged.
+never fail a session: an error lets the call through. One case differs. When the run record stays
+locked, a start is refused, and a finished agent is still recorded.
 """
 from __future__ import annotations
 
@@ -227,6 +228,11 @@ def _open_of(head):
 
 def open_run(out, repair=True):
     return _open_of(_header(out, repair))
+
+
+def last_run(out):
+    """The last run, open or closed."""
+    return _last(_header(out))
 
 
 def last_finished(out):

@@ -263,6 +263,27 @@ def test_run_and_spend_commands_print_json(tmp_path, capsys):
     assert spend.last_finished(out)["fingerprint"] == presets.fingerprint("standard")
 
 
+@pytest.mark.parametrize("close, status", [("finish", "finished"), ("stop", "stopped")])
+def test_spend_shows_the_last_run_after_it_closes(tmp_path, capsys, close, status):
+    """The docs ask for a closed run's `seams spend --json` when its cost is far from the estimate."""
+    root, out = repo(tmp_path)
+    assert cli.main(["spend", "--root", str(root)]) == 0
+    assert "No run is recorded" in capsys.readouterr().out
+    run = start(out, estimate=7.5)
+    assert cli.main(["run", close, "--root", str(root)]) == 0
+    capsys.readouterr()
+    assert cli.main(["spend", "--root", str(root), "--json"]) == 0
+    st = json.loads(capsys.readouterr().out)
+    assert (st["run"], st["status"], st["estimate"]) == (run["id"], status, 7.5)
+    assert cli.main(["spend", "--root", str(root)]) == 0
+    assert f"(standard, {status})" in capsys.readouterr().out
+    newer = start(out)
+    capsys.readouterr()
+    assert cli.main(["spend", "--root", str(root), "--json"]) == 0
+    st = json.loads(capsys.readouterr().out)
+    assert (st["run"], st["status"]) == (newer["id"], "open")
+
+
 # --- the plugin's hook commands, run as Claude Code runs them -------------------
 
 ROOT = Path(__file__).resolve().parents[1]

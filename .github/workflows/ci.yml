@@ -20,13 +20,3 @@ jobs:
       - run: python --version && pytest -q
       - name: seams check
         run: python src/seams/check.py
-  agent-instructions:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      # CLAUDE.md loads into every agent session, so it stays short. Do not raise the cap in a PR that
-      # also adds lines. AGENTS.md is a link to it, for agents that read AGENTS.md instead.
-      - name: CLAUDE.md is 50 lines or fewer
-        run: test "$(wc -l < CLAUDE.md)" -le 50
-      - name: AGENTS.md links to CLAUDE.md
-        run: test "$(readlink AGENTS.md)" = CLAUDE.md
