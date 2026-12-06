@@ -379,7 +379,8 @@ def _repo_link(path, root=None):
     """(link, repo) for the first link that opening `path` goes through and a repo could have shipped, or None.
 
     That is a link inside any git work tree, or inside `root` when there is no git. Any other link is the
-    user's own and is followed. Goes one step at a time, the way the system does."""
+    user's own and is followed. Whether git has the link in its index does not count: a download can ship
+    its own .git folder, and its index then says whatever its author wants. Goes one step at a time, the way the system does."""
     (here, parts), hops = _steps(os.path.join(os.getcwd(), path)), 0
     todo = parts[::-1]
     while todo:
@@ -465,8 +466,9 @@ def link_problem(args):
         return f"{found[0]} is a link"
     for folder, dirs, names in os.walk(out):  # does not go into linked folders
         for name in sorted(dirs + names):
-            if os.path.islink(os.path.join(folder, name)):
+            if os.path.islink(os.path.join(folder, name)) and name not in checker.SKIP_DIRS:
                 return f"{Path(folder) / name} is a link"
+        dirs[:] = [d for d in dirs if d not in checker.SKIP_DIRS]  # seamreg never writes in these
     return None
 
 

@@ -296,3 +296,29 @@ def test_schema_write_does_not_follow_a_link_out_of_the_repo(repo, tmp_path, mon
     assert not (outside / "s.json").exists()
     (tmp_path / "mine").symlink_to(outside)  # the user's own link, outside every repo
     assert cli.main(["schema", "--write", str(tmp_path / "mine/s.json")]) == 0
+
+
+def test_out_dot_ignores_links_in_folders_seamreg_never_writes(repo):
+    root, _ = repo
+    (root / "node_modules/.bin").mkdir(parents=True)
+    (root / "node_modules/.bin/x").symlink_to("../x")
+    (root / ".venv/bin").mkdir(parents=True)
+    (root / ".venv/bin/python").symlink_to("/usr/bin/python3")
+    (root / "venv").symlink_to(".venv")  # a skipped folder that is itself a link
+    assert cli.main(["scan", "--root", str(root), "--out", str(root)]) == 0
+    (root / "packets").mkdir()
+    (root / "packets/p.md").symlink_to("../a.py")
+    assert cli.main(["split", "--root", str(root), "--out", str(root)]) == 2
+
+
+def test_a_git_folder_the_download_shipped_cannot_vouch_for_a_link(repo):
+    import shutil
+    import subprocess
+    if not shutil.which("git"):
+        pytest.skip("needs git")
+    root, outside = repo
+    subprocess.run(["git", "init", "-q", str(root)], check=True)  # nothing in its index
+    (root / ".seams-scan").symlink_to(outside)
+    before = contents(outside)
+    assert cli.main(["scan", "--root", str(root)]) == 2
+    assert contents(outside) == before
