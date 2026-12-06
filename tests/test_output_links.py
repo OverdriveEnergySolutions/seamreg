@@ -298,17 +298,50 @@ def test_schema_write_does_not_follow_a_link_out_of_the_repo(repo, tmp_path, mon
     assert cli.main(["schema", "--write", str(tmp_path / "mine/s.json")]) == 0
 
 
-def test_out_dot_ignores_links_in_folders_seamreg_never_writes(repo):
+@pytest.mark.parametrize("command", sorted(COMMANDS))
+@pytest.mark.parametrize("git", [True, False])
+def test_out_may_not_be_the_repo_or_a_folder_above_it(repo, monkeypatch, capsys, command, git):
     root, _ = repo
-    (root / "node_modules/.bin").mkdir(parents=True)
-    (root / "node_modules/.bin/x").symlink_to("../x")
-    (root / ".venv/bin").mkdir(parents=True)
-    (root / ".venv/bin/python").symlink_to("/usr/bin/python3")
-    (root / "venv").symlink_to(".venv")  # a skipped folder that is itself a link
-    assert cli.main(["scan", "--root", str(root), "--out", str(root)]) == 0
-    (root / "packets").mkdir()
-    (root / "packets/p.md").symlink_to("../a.py")
-    assert cli.main(["split", "--root", str(root), "--out", str(root)]) == 2
+    if git:
+        (root / ".git").mkdir()
+    (root / ".gitignore").write_text("node_modules/\n")
+    (root / "sub").mkdir()
+    before = sorted(p.name for p in root.iterdir()), (root / ".gitignore").read_text()
+    monkeypatch.chdir(root / "sub")
+    for out in (".", str(root), "..", str(root.parent)):  # the last one is above the repo
+        typed = ["--root", ".."] if out != "." else []
+        assert cli.main([command, *COMMANDS[command], *typed, "--out", out]) == 2
+        assert "the repo or a folder above it" in capsys.readouterr().err
+    assert (sorted(p.name for p in root.iterdir()), (root / ".gitignore").read_text()) == before
+
+
+def test_a_folder_that_holds_a_git_folder_is_not_an_output_folder(repo, tmp_path, capsys):
+    root, _ = repo
+    (tmp_path / "other/.git").mkdir(parents=True)
+    assert cli.main(["scan", "--root", str(root), "--out", str(tmp_path / "other")]) == 2
+    assert "the repo or a folder above it" in capsys.readouterr().err
+
+
+def test_a_link_with_a_common_folder_name_still_counts(repo, capsys):
+    root, outside = repo
+    (root / ".seams-scan/packets").mkdir(parents=True)
+    (root / ".seams-scan/packets/node_modules").symlink_to(outside)
+    assert cli.main(["split", "--root", str(root)]) == 2
+    assert "packets/node_modules is a link" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs a folder this user cannot list")
+def test_a_folder_seams_cannot_list_stops_the_command(repo, capsys):
+    root, outside = repo
+    locked = root / ".seams-scan/packets"
+    locked.mkdir(parents=True)
+    (locked / "p.md").symlink_to(outside / "notes.md")
+    locked.chmod(0o300)  # it can be entered but not listed
+    try:
+        assert cli.main(["split", "--root", str(root)]) == 2
+        assert "cannot be read" in capsys.readouterr().err
+    finally:
+        locked.chmod(0o700)
 
 
 def test_a_git_folder_the_download_shipped_cannot_vouch_for_a_link(repo):
