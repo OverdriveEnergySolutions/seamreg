@@ -249,6 +249,30 @@ def test_a_shipped_folder_that_poses_as_a_git_repo_runs_nothing(tmp_path, capsys
     assert "git tracks 1 file(s)" in capsys.readouterr().err
 
 
+def test_shipped_results_count_in_a_submodule_and_in_another_case(tmp_path, capsys):
+    def git(*a, cwd):
+        subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True)
+    for name in ("sub", "case"):
+        (tmp_path / name).mkdir()
+        root = repo(tmp_path / name, [seam(1)])
+        scan = root / ".seams-scan"
+        (scan / "verdict/results").mkdir(parents=True)
+        (scan / "verdict/results/vd-01.json").write_text("[]")
+        git("init", "-q", cwd=root)
+        if name == "sub":  # the outer repo tracks .seams-scan as one entry
+            git("init", "-q", cwd=scan)
+            git("add", "-f", ".", cwd=scan)
+            git("commit", "-qm", "x", cwd=scan)
+            git("add", "-f", ".seams-scan", cwd=root)
+        else:  # the index says .Seams-Scan, and a disk that ignores case puts the file in .seams-scan
+            blob = subprocess.run(["git", "-C", str(root), "hash-object", "-w", "--stdin"], input="[]", text=True,
+                                  capture_output=True, check=True).stdout.strip()
+            git("update-index", "--add", "--cacheinfo", f"100644,{blob},.Seams-Scan/verdict/results/vd-01.json", cwd=root)
+        for flags in ([], ["--collect"]):
+            assert cli.main(["verdict", "--root", str(root), *flags]) == 2, name
+            assert "git tracks 1 file(s)" in capsys.readouterr().err
+
+
 def test_when_git_cannot_answer_the_run_stops(tmp_path, capsys):
     root = repo(tmp_path, [seam(1)])
     (root / ".seams-scan/verdict/results").mkdir(parents=True)

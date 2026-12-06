@@ -108,15 +108,18 @@ def _refuse_tracked(base, root):
     if top is None or (real != top and top not in real.parents):
         return  # no git here, or the folder is outside the repo, so the repo cannot have shipped it
     try:
-        run = subprocess.run(["git", "--literal-pathspecs", "-c", "safe.bareRepository=explicit", "-c", "core.fsmonitor=false",
-                              "-C", str(top), "ls-files", "-z", "--", real.relative_to(top).as_posix()],
-                             capture_output=True, timeout=60)
+        run = subprocess.run(["git", "-c", "safe.bareRepository=explicit", "-c", "core.fsmonitor=false",
+                              "-C", str(top), "ls-files", "-z"], capture_output=True, timeout=60)
         failed = run.stderr.decode("utf-8", "replace").strip()[:200] if run.returncode else None
     except (OSError, subprocess.TimeoutExpired) as e:
         failed = str(e)
     if failed is not None:
         raise ValueError(f"git could not say whether the repo shipped {base}: {failed or 'no message'}")
-    tracked = [f for f in run.stdout.decode("utf-8", "replace").split("\0") if f]
+    # Compared here, not by git: on a disk that ignores case, .Seams-Scan is the same folder. A submodule
+    # is one entry, so an entry above the folder counts as well.
+    here = real.relative_to(top).as_posix().casefold() + "/"
+    tracked = [f for f in run.stdout.decode("utf-8", "replace").split("\0")
+               if f and (f.casefold().startswith(here) or here.startswith(f.casefold() + "/"))]
     if tracked:
         raise ValueError(f"git tracks {len(tracked)} file(s) in {base}, such as {tracked[0]}. seams never commits that "
                          "folder, so they may not be verdicts you paid for. Look at them, remove the folder, and run "
