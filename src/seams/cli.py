@@ -13,7 +13,6 @@ import re
 import shlex
 import subprocess
 import sys
-import unicodedata
 from pathlib import Path
 
 from seams import check as checker
@@ -448,36 +447,13 @@ def _steps(path):
     return Path("/" if os.name == "posix" else path.anchor), list(path.parts[1:])
 
 
-# Commands that only read the output folder. A link there cannot make them write anywhere.
-READ_ONLY = {"presets", "next", "spend"}
-
-
-def _same(path):
-    return unicodedata.normalize("NFC", path.casefold())
-
-
-def _tracked(top, link, cache):
-    """True when git at `top` has `link` in its index, False when not, None when git cannot say.
-    git runs from the work tree's top with the two settings that stop a config in the files from running a
-    command. Names are compared here, so a disk that ignores case or accents cannot hide a link."""
-    if top not in cache:
-        try:
-            run = subprocess.run(["git", "-c", "safe.bareRepository=explicit", "-c", "core.fsmonitor=false",
-                                  "-C", str(top), "ls-files", "-z"], capture_output=True, timeout=60)
-            cache[top] = {_same(f) for f in os.fsdecode(run.stdout).split("\0") if f} if run.returncode == 0 else None
-        except (OSError, subprocess.TimeoutExpired):
-            cache[top] = None
-    names = cache[top]
-    return None if names is None else _same(link.relative_to(top).as_posix()) in names
-
-
 def _repo_link(path, root=None):
     """(link, repo) for the first link that opening `path` goes through and a repo could have shipped, or None.
 
-    In a git work tree that is a link git has in its index, or any link there when git cannot say. Without
-    git it is any link inside `root`, since a download can hold links too. Any other link is the user's own
-    and is followed. Goes one step at a time, the way the system does."""
-    (here, parts), hops, cache = _steps(os.path.join(os.getcwd(), path)), 0, {}
+    That is a link inside any git work tree, or inside `root` when there is no git. Any other link is the
+    user's own and is followed. Whether git has the link in its index does not count: a download can ship
+    its own .git folder, and its index then says whatever its author wants. Goes one step at a time, the way the system does."""
+    (here, parts), hops = _steps(os.path.join(os.getcwd(), path)), 0
     todo = parts[::-1]
     while todo:
         part = todo.pop()
@@ -488,15 +464,12 @@ def _repo_link(path, root=None):
         if not os.path.islink(step):
             here = step
             continue
-        top = next((d for d in (here, *here.parents) if os.path.lexists(d / ".git")), None)
+        repo = next((d for d in (here, *here.parents) if os.path.lexists(d / ".git")), None)
+        if repo is None and root and _within(here, root):
+            repo = root
         hops += 1
-        if hops > 40:  # a loop
-            return step, top or root
-        if top is not None:
-            if _tracked(top, step, cache) is not False:
-                return step, top
-        elif root and _within(here, root):
-            return step, root
+        if repo or hops > 40:  # 40: a loop
+            return step, repo
         target = os.readlink(step)
         if os.path.isabs(target):
             here, parts = _steps(target)
@@ -557,7 +530,7 @@ def link_problem(args):
         problem = _escape(path, root, same_name=True)
         if problem:
             return problem
-    if not has_out or args.command in READ_ONLY:
+    if not has_out:
         return None
     out = Path(args.out) if args.out else root / ".seams-scan"
     found = _repo_link(out, root)
