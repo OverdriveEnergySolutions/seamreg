@@ -68,12 +68,11 @@ though we have tested them only in Claude Code. See
 
 You choose how much to spend. On a 555-file repo, the **standard** preset (a Sonnet review, a drift
 check, a lead check and an Opus risk re-rating) cost about $30 in API-equivalent terms, and **all-in**
-(every step at max effort) about $155 and found about twice the known drifts. On a Claude subscription
+(every step at max effort) about $158 and found about twice the known drifts. On a Claude subscription
 you are not charged those amounts: they count against your plan's usage. A run reports its spend
-against the estimate, but it is not capped and does not stop there, because some repos need more. A
-hook makes each step run at its preset's model and effort. Afterwards, the checker and the lookups
-cost nothing, and an agent working
-with the registry costs about twice as much per task, because it reads the warnings.
+against the estimate, but it is not capped and does not stop there, because some repos need more.
+Afterwards, the checker and the lookups cost nothing, and an agent working with the registry costs
+about twice as much per task, because it reads the warnings.
 [docs/presets.md](docs/presets.md) explains each preset and setting, and [docs/passes.md](docs/passes.md)
 has the measured figures for every step.
 

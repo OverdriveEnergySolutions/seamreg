@@ -10,7 +10,7 @@ as a Claude Code plugin (`skills/`, `agents/`, `hooks/`) and a Python command,
     uv run pytest -q
     uv run python src/seams/check.py
 
-CI runs both on Python 3.9 and 3.13. Put the output in the PR.
+CI runs both, on Python 3.9 and on a newer version. Put the output in the PR.
 
 ## Rules that no test checks
 
@@ -20,7 +20,7 @@ CI runs both on Python 3.9 and 3.13. Put the output in the PR.
   number of runs and cost. Say when a change was designed on the repo it was
   measured on.
 - Do not start a paid run (a review, a pass, a bench run) without a yes from
-  the person. `docs/presets.md` says what each one costs.
+  the person. Costs: `docs/presets.md`, `docs/passes.md`, `bench/README.md`.
 - Use plain English and short sentences in every doc, skill and brief. No em
   or en dashes.
 - Never merge a PR. Ask before a push: this repo is public.
