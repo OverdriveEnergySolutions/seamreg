@@ -13,7 +13,7 @@ SEAM = {"id": "s1", "title": "S", "kind": "vocabulary", "must_agree": "Same.", "
 
 # Every command that takes --out, with the arguments it needs to start.
 COMMANDS = {
-    "scan": [], "split": [], "merge": [], "apply": [], "verify": [], "rerate": [], "tie": ["s1"], "baseline": [],
+    "scan": [], "split": [], "merge": [], "apply": [], "verify": [], "rerate": [], "verdict": [], "tie": ["s1"], "baseline": [],
     "report-miss": ["--changed", "a.py", "--missed", "b.py", "--rule", "Same."], "looked-at": ["."],
     "presets": [], "run": ["stop"], "spend": [], "next": [], "triage": [],
 }

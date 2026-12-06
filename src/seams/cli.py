@@ -316,7 +316,7 @@ def cmd_verdict(args):
         if args.collect:
             lines, counts = verdict.collect(reg, args.root, out)
             report = out / "verdict" / "verdict-report.md"
-            report.write_text("# Verdict report\n\n" + "\n".join(lines) + "\n", encoding="utf-8")
+            verdict._write(report, "# Verdict report\n\n" + "\n".join(lines) + "\n")
             print(f"{counts['rated']} seams have a verdict from {counts['files']} file(s): {counts['guard']} guard, "
                   f"{counts['collapse']} collapse ({counts['reversible_easy']} easy to undo). {counts['missing']} have "
                   f"none. {counts['earlier']} are from an earlier run. Written to {out / 'verdict' / verdict.OUTPUT}. Report: {report}. The registry is unchanged.")

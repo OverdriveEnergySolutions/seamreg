@@ -32,7 +32,10 @@ def test_copy_types_tell_one_language_from_mixed(tmp_path):
     assert one("app/x.rb", "app/views/x.html.erb")  # a server template
     assert one("src/p.h", "src/p.cpp") and one("a.m", "b.h")  # one header serves both
     assert one("a.lua", "b.lua") and one("a.pl", "b.pm") and one("a.R", "b.r") and one("a.sh", "b.zsh")
-    assert not one("a.py", "c.ts")
+    assert one("a.astro", "b.astro") and one("Cart.cs", "Cart.razor") and one("a.php", "b.twig")
+    assert one("a.py", "c.ts") is False and one("a.sql", "b.sql") is False
+    assert one("a.nix", "b.nix") is None and one("a.py", "run") is None  # unknown: the packet makes no claim
+    assert one("a.py", "c.ts", "run") is False
     kinds, same = verdict.copy_types(seam(1, ("a.py", "README.md")), check.Repo(tmp_path))
     assert not same and kinds == {"Python": 1, ".md file": 1}
 
@@ -185,6 +188,56 @@ def test_git_ignores_the_packets_without_a_scan(tmp_path):
     subprocess.run(["git", "init", "-q", str(root)], check=True)
     seen = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "-uall"], check=True, capture_output=True, text=True)
     assert "seams.json" in seen.stdout and ".seams-scan" not in seen.stdout
+
+
+def test_an_unknown_file_type_makes_no_claim_about_imports(tmp_path):
+    root = repo(tmp_path, [seam(1, ("a.nix", "b.nix"))])
+    cli.main(["verdict", "--root", str(root)])
+    text = (root / ".seams-scan/verdict/packets/vd-01.md").read_text()
+    assert "Not every type is known" in text and "no single import" not in text
+    (root / ".seams-scan/verdict/results/vd-01.json").write_text(json.dumps([collapse("s1")]))
+    cli.main(["verdict", "--root", str(root), "--collect"])
+    assert "Check this one" not in (root / ".seams-scan/verdict/verdict-report.md").read_text()
+
+
+def test_collect_checks_the_target_in_the_repo(tmp_path):
+    root = repo(tmp_path, [seam(i) for i in range(1, 6)])
+    cli.main(["verdict", "--root", str(root)])
+    (root / ".seams-scan/verdict/results/vd-01.json").write_text(json.dumps([
+        collapse("s1", target="nope.py"), collapse("s2", target_exists=False), collapse("s3"),
+        collapse("s4", touches=["../outside.py"]), collapse("s5", target="/etc/passwd")]))
+    cli.main(["verdict", "--root", str(root), "--collect"])
+    doc = json.loads((root / ".seams-scan/verdict/verdicts.json").read_text())
+    assert {r["id"]: r["target_exists"] for r in doc["verdicts"]} == {"s1": False, "s2": True, "s3": True}
+    report = (root / ".seams-scan/verdict/verdict-report.md").read_text()
+    assert "`s1`: the rater said the target `nope.py` exists, but it does not." in report
+    assert "`s2`: the rater said the target `a.py` is a new file, but it exists." in report
+    assert "`s3`: the rater" not in report
+    assert "'../outside.py' leaves the repo" in report and "'/etc/passwd' is absolute" in report
+
+
+def test_results_the_repo_shipped_are_never_taken_for_paid_ones(tmp_path, capsys):
+    root = repo(tmp_path, [seam(1)])
+    res = root / ".seams-scan/verdict/results"
+    res.mkdir(parents=True)
+    (res / "vd-01.json").write_text(json.dumps([{"id": "s1", "verdict": "guard", "reason": "forged"}]))
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    assert cli.main(["verdict", "--root", str(root), "--collect"]) == 0  # git does not track it: a run on this machine
+    subprocess.run(["git", "-C", str(root), "add", "-f", ".seams-scan/verdict/results/vd-01.json"], check=True)
+    (root / ".seams-scan/verdict/verdicts.json").unlink()
+    for flags in ([], ["--collect"]):
+        assert cli.main(["verdict", "--root", str(root), *flags]) == 2
+        assert "git tracks 1 file(s)" in capsys.readouterr().err
+    assert not (root / ".seams-scan/verdict/verdicts.json").exists()
+
+
+def test_text_utf8_cannot_hold_leaves_no_empty_file(tmp_path):
+    root = repo(tmp_path, [seam(1, title="Half an emoji \ud83d")])
+    assert cli.main(["verdict", "--root", str(root)]) == 0
+    assert "Half an emoji" in (root / ".seams-scan/verdict/packets/vd-01.md").read_text()
+    (root / ".seams-scan/verdict/results/vd-01.json").write_text(json.dumps([collapse("s1", reason="Half \ud83d")]))
+    assert cli.main(["verdict", "--root", str(root), "--collect"]) == 0
+    assert "Half" in (root / ".seams-scan/verdict/verdict-report.md").read_text()
 
 
 def test_brief_example_matches_what_collect_accepts():

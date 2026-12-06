@@ -18,16 +18,20 @@ generating the other copies from one source, which is a bigger change.
 
 A result file is paid work, so nothing here deletes one. A new set of packets continues the numbering
 of the last one, and the collect step reads every result, the newest last. So `--ids` can rate one
-seam again and keep every other verdict.
+seam again and keep every other verdict. The results are on this machine only. When git tracks a file
+in the folder, the repo brought it along and no rater here wrote it, so both steps stop.
 """
 from __future__ import annotations
 
 import collections
 import json
+import os
 import re
+import subprocess
 from pathlib import Path, PurePosixPath
 
 from seams import check
+from seams.scan.inventory import kind_of
 
 BATCH = 15
 BRIEF = Path(__file__).with_name("verdict-brief.md")
@@ -43,18 +47,19 @@ OUTPUT_VERSION = 1
 # Dollars per seam with Opus at medium effort, measured on 265 seams in three repos. docs/passes.md has the run.
 COST = 0.025
 
-# The language a code file is in. A copy whose extension is not here is not code: a doc, config,
-# data, SQL, a client template. Two dialects that can import each other count as one language, and so
-# does a server template that calls the language's helpers (.erb, .haml, .slim, .eex). C, C++ and
+# The language a code file is in. A copy that the scan knows as a doc, config, SQL or HTML is not code
+# here. Any other extension is an unknown type, and the packet says so. Two dialects that can import each other count as one language, and so
+# does a server template that calls the language's helpers (.erb, .haml, .slim, .eex, .razor, .ejs, .twig). C, C++ and
 # Objective-C include the same headers.
 LANGUAGE = {
     ".py": "Python", ".pyi": "Python",
     ".js": "JavaScript", ".jsx": "JavaScript", ".mjs": "JavaScript", ".cjs": "JavaScript",
     ".ts": "JavaScript", ".tsx": "JavaScript", ".mts": "JavaScript", ".cts": "JavaScript",
-    ".vue": "JavaScript", ".svelte": "JavaScript",
-    ".go": "Go", ".rb": "Ruby", ".rake": "Ruby", ".erb": "Ruby", ".haml": "Ruby", ".slim": "Ruby", ".php": "PHP", ".rs": "Rust",
+    ".vue": "JavaScript", ".svelte": "JavaScript", ".astro": "JavaScript",
+    ".ejs": "JavaScript", ".pug": "JavaScript", ".njk": "JavaScript",
+    ".go": "Go", ".rb": "Ruby", ".rake": "Ruby", ".erb": "Ruby", ".haml": "Ruby", ".slim": "Ruby", ".php": "PHP", ".twig": "PHP", ".rs": "Rust",
     ".java": "JVM", ".kt": "JVM", ".kts": "JVM", ".scala": "JVM", ".groovy": "JVM",
-    ".cs": "C#", ".swift": "Swift", ".dart": "Dart",
+    ".cs": "C#", ".cshtml": "C#", ".razor": "C#", ".swift": "Swift", ".dart": "Dart",
     ".ex": "Elixir", ".exs": "Elixir", ".heex": "Elixir", ".eex": "Elixir", ".leex": "Elixir",
     ".c": "C family", ".h": "C family", ".cc": "C family", ".cpp": "C family", ".cxx": "C family",
     ".hpp": "C family", ".hh": "C family", ".hxx": "C family", ".m": "C family", ".mm": "C family",
@@ -64,15 +69,51 @@ LANGUAGE = {
 
 
 def copy_types(seam, repo):
-    """(Counter of what the copies' files are, True when every file is code in one language).
+    """(Counter of what the copies' files are, whether every file is code in one language).
+    The second is True, False, or None when a file's type is unknown and the rest do not settle it.
     `repo` is a check.Repo: a copy can be a glob, and only the files it matches say what it is."""
-    kinds = collections.Counter()
+    kinds, langs, not_code, unknown = collections.Counter(), set(), False, False
     for c in seam["copies"]:
         for path in repo.resolve(c["path"])[0] or [c["path"]]:
             ext = PurePosixPath(path).suffix.lower()
-            kinds[LANGUAGE.get(ext, f"{ext or 'no extension'} file")] += 1
-    langs = {k for k in kinds if not k.endswith(" file")}
-    return kinds, len(langs) == 1 and sum(kinds[k] for k in langs) == sum(kinds.values())
+            label = LANGUAGE.get(ext)
+            if label:
+                langs.add(label)
+            elif kind_of(path) in ("doc", "config") or ext in (".sql", ".html"):
+                label, not_code = f"{ext or 'no extension'} file", True
+            else:
+                label, unknown = f"{ext or 'no extension'} file of unknown type", True
+            kinds[label] += 1
+    if not_code or len(langs) > 1:
+        return kinds, False
+    return kinds, None if unknown else True
+
+
+ONE_LANGUAGE = {
+    True: "All code in one language.",
+    False: "Not all code in one language: no single import can serve every copy.",
+    None: "Not every type is known: look at the files to see whether one import can serve every copy.",
+}
+
+
+def _refuse_tracked(base):
+    """Raise ValueError when git tracks a file in `base`: the repo shipped it, and it may pose as a result."""
+    if not base.is_dir():
+        return
+    try:
+        run = subprocess.run(["git", "-C", str(base), "ls-files", "-z"], capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return
+    tracked = [f for f in run.stdout.decode("utf-8", "replace").split("\0") if f] if run.returncode == 0 else []
+    if tracked:
+        raise ValueError(f"git tracks {len(tracked)} file(s) in {base}, such as {tracked[0]}. seams never commits that "
+                         "folder, so they may not be verdicts you paid for. Look at them, remove the folder, and run "
+                         "`seams verdict` again")
+
+
+def _write(path, text):
+    """Write `text`, encoded first, so a character UTF-8 cannot hold never leaves an empty file."""
+    path.write_bytes(text.encode("utf-8", "backslashreplace"))
 
 
 def _load_valid(registry_path):
@@ -91,7 +132,7 @@ def _seam_md(i, s, repo):
             f"- Must agree: {s['must_agree']}",
             f"- Copies: {copies}",
             "- Copy types: " + ", ".join(f"{k} ({n})" for k, n in sorted(kinds.items()))
-            + (". All code in one language." if one else ". Not all code in one language: no single import can serve every copy.")]
+            + f". {ONE_LANGUAGE[one]}"]
     if s.get("single_source"):
         rows.append("- Recorded as a single source: one module already holds most of this, and these are the copies left outside it.")
     if s.get("intentional_differences"):
@@ -122,6 +163,7 @@ def write_packets(registry_path, root, out, batch=BATCH, ids=None):
             raise ValueError(f"no recorded seam has the id {', '.join(missing)}")
         data = {**data, "seams": [s for s in data["seams"] if s["id"] in set(ids)]}
     base = Path(out) / "verdict"
+    _refuse_tracked(base)
     (base / "packets").mkdir(parents=True, exist_ok=True)
     (base / "results").mkdir(exist_ok=True)
     # The packets hold this machine's paths, and only `seams scan` makes the whole folder ignore itself.
@@ -142,7 +184,7 @@ def write_packets(registry_path, root, out, batch=BATCH, ids=None):
                 f"## Seams ({len(seams[i:i + batch])})", ""]
         rows += [_seam_md(j, s, repo) for j, s in enumerate(seams[i:i + batch], 1)]
         p = base / "packets" / f"{name}.md"
-        p.write_text("\n".join(rows), encoding="utf-8")
+        _write(p, "\n".join(rows))
         paths.append(p)
     return paths, len(seams)
 
@@ -166,6 +208,10 @@ def problem(row):
     touches = row.get("touches")
     if not isinstance(touches, list) or not touches or not all(isinstance(t, str) and t for t in touches):
         return "a collapse needs touches: the files it changes"
+    for path in [row["target"], *touches]:
+        why = check.path_problem(path.rstrip("/"))
+        if why:
+            return f"the path '{path}' {why}"
     if row.get("reversible") not in REVERSIBLE:
         return f"a collapse needs reversible, one of {', '.join(REVERSIBLE)}"
     return None
@@ -178,10 +224,11 @@ def collect(registry_path, root, out):
     base = Path(out) / "verdict"
     if not (base / "results").is_dir():
         raise ValueError(f"no {base / 'results'}. Run `seams verdict` first, or pass the --root and --out it ran with.")
+    _refuse_tracked(base)
     by_id = {s["id"]: s for s in data["seams"]}
     repo = check.Repo(root)
     lines, counts = [], collections.Counter()
-    kept, source = {}, {}
+    kept, source, corrected = {}, {}, {}
     for f in sorted((base / "results").glob("*.json"), key=lambda p: (_number(p), p.name)):
         counts["files"] += 1
         try:
@@ -202,6 +249,17 @@ def collect(registry_path, root, out):
             _, one = copy_types(by_id[sid], repo)
             row = {k: r[k] for k in (GUARD_FIELDS if r["verdict"] == "guard" else FIELDS) if k in r}
             row["one_language"] = one
+            if row["verdict"] == "collapse":  # the repo knows this better than the rater
+                full = repo.root / row["target"]
+                row["target_exists"] = os.path.exists(full) and repo.inside(full)
+                if row["target_exists"] != r["target_exists"]:
+                    corrected[sid] = f"- `{sid}`: the rater said the target `{row['target']}` " + (
+                        "is a new file, but it exists." if row["target_exists"] else
+                        "exists, but it does not. Check the verdict.")
+                else:
+                    corrected.pop(sid, None)
+            else:
+                corrected.pop(sid, None)
             kept[sid], source[sid] = row, f.stem
     rows = [kept[i] for i in sorted(kept)]
     for r in rows:
@@ -209,7 +267,7 @@ def collect(registry_path, root, out):
         if r["verdict"] == "collapse":
             counts[f"collapse_{r['collapse_by']}"] += 1
             counts[f"reversible_{r['reversible']}"] += 1
-            if r["collapse_by"] == "import" and not r["one_language"]:
+            if r["collapse_by"] == "import" and r["one_language"] is False:
                 counts["import_across_languages"] += 1
     (base / OUTPUT).write_text(json.dumps({"verdicts_version": OUTPUT_VERSION, "verdicts": rows}, indent=2) + "\n",
                                encoding="utf-8")
@@ -219,6 +277,7 @@ def collect(registry_path, root, out):
     current = {p.stem for p in (base / "packets").glob("*.md")}
     earlier = sorted(sid for sid, stem in source.items() if stem not in current)
     counts["earlier"] = len(earlier)
+    lines += [corrected[i] for i in sorted(corrected)]
     return _report(rows, by_id, lines, missing, earlier), counts
 
 
@@ -239,7 +298,7 @@ def _report(rows, by_id, problems, missing, earlier):
                     f"Undo: {r['reversible']}. Touches {len(r['touches'])} file(s): "
                     + ", ".join(f"`{t}`" for t in r["touches"][:12]) + ("..." if len(r["touches"]) > 12 else ""),
                     f"  {r['reason'].strip()}"]
-            if r["collapse_by"] == "import" and not r["one_language"]:
+            if r["collapse_by"] == "import" and r["one_language"] is False:
                 out.append("  Check this one: the copies are not all code in one language, so one import cannot serve every copy.")
         out.append("")
     if problems or missing:
