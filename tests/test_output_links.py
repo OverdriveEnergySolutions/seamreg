@@ -115,3 +115,10 @@ def test_a_registry_the_user_names_is_the_users_choice(repo):
     root, outside = repo
     (outside / "seams.json").write_text((root / "seams.json").read_text())
     assert cli.main(["rerate", "--root", str(root), "--registry", str(outside / "seams.json")]) == 0
+
+
+def test_a_command_that_only_reads_accepts_a_registry_kept_elsewhere(repo):
+    root, outside = repo
+    (root / "seams.json").rename(outside / "seams.json")
+    (root / "seams.json").symlink_to(outside / "seams.json")
+    assert cli.main(["check", "--root", str(root)]) == 0

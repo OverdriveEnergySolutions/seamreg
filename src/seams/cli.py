@@ -370,9 +370,9 @@ def link_problem(args):
     has_out = hasattr(args, "out")
     root = Path(getattr(args, "root", "."))
     targets = []
-    if hasattr(args, "checker"):  # init
+    if args.func is cmd_init:
         targets.append(root / args.checker)
-    if has_out or hasattr(args, "checker"):
+    if has_out or args.func is cmd_init:
         if not getattr(args, "registry", None):
             targets.append(root / checker.REGISTRY)
         from seams.scan import BASELINE
