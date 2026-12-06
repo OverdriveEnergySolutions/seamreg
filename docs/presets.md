@@ -61,7 +61,7 @@ So the drifts all-in finds over standard come from its lead check, which follows
 
 ## Model and effort are enforced, spend is not capped
 
-`seams run start` opens a record of the run with its preset, its settings and its estimate. Before each seamreg agent starts, a plugin hook checks the Agent call: it must name the model and the effort the run's settings give that agent's step. A call that names another model or effort, or leaves either out, is refused, and the refusal names the right ones. So a review on standard cannot run on Opus by mistake, and a lead check cannot inherit max effort from the session. That mistake once cost $129.54, where the same lead check at high cost $4.44. The hook also refuses every start while `CLAUDE_CODE_EFFORT_LEVEL` would override the step's effort.
+`seams run start` opens a record of the run with its preset, its settings and its estimate. Before each seamreg agent starts, a plugin hook checks the Agent call: it must name the model and the effort the run's settings give that agent's step. A call that names another model or effort, or leaves either out, is refused, and the refusal names the right ones. This stops a call that names Opus for a standard review, and one that lets a lead check inherit max effort from the session. That second mistake once cost $129.54, where the same lead check at high cost $4.44. The hook also refuses every start while `CLAUDE_CODE_EFFORT_LEVEL` would override the step's effort.
 
 The run's spend is recorded, and reported against the estimate, but never capped. A cap set from the estimate stops runs half done: on a 555-file repo, standard's drift check had 15 packets to check where the estimate, made before the review, counted 7. Some repos need more than any estimate, and the price of each step comes from the model and effort, which the hook holds. When a run passes its estimate, the skill tells you at its next report and goes on.
 
@@ -70,6 +70,8 @@ When a seamreg agent ends, a second hook prices it from its own transcript. `sea
 `seams run finish` waits until every agent has finished. `seams run stop` closes the run at once, and each agent still running is recorded when it ends.
 
 The hooks act only on a run that `seams run start` opened for this user on this machine. It writes the run's id, preset and settings to a marker in your state folder (`$XDG_STATE_HOME/seamreg`, or `~/.local/state/seamreg`), outside the repo, and the hooks check each start against that copy. A run record a repo commits, or an edit to one, changes nothing.
+
+The check has limits. It covers only the session that started the run's first agent: a seamreg agent started from another session is neither checked nor recorded. It looks for the run in the session's current folder and then upward, and stops at the first folder with a run record or a `seams.json`. So it does not see a run opened with `--root` below that folder, or with `--out` somewhere else. It checks the agents of the four steps, not the tie writer. If the hook itself fails, the call goes through, except when the run record stays locked: then the start is refused, and you start the agent again.
 
 ## Saving a preset
 
@@ -129,5 +131,5 @@ Most rates rest on one or two runs. A review packet costs mostly a fixed amount,
 ## Limits
 
 - **Claude Code only, in full.** The model and effort check and the spend record need Claude Code's plugin hooks and per-agent effort (Claude Code v2.1.292 or later). In other agents the skill passes the model and the effort in words, and it cannot record spend. It tells you so after the first agent.
-- **`CLAUDE_CODE_EFFORT_LEVEL` overrides every preset effort.** The skill warns when it is set, and the run record shows the effort each agent really ran at.
+- **`CLAUDE_CODE_EFFORT_LEVEL` overrides every preset effort.** The skill warns when it is set, and the hook refuses each step that needs another effort until you restart Claude Code without it.
 - **One calibration repo.** If a run's actual cost lands more than 30% from its estimate, please report it with the run's `seams spend --json`. That is how the rates get better: see [CONTRIBUTING.md](../CONTRIBUTING.md).

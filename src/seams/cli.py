@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -323,7 +324,7 @@ def cmd_verdict(args):
         if args.collect:
             lines, counts = verdict.collect(reg, args.root, out)
             report = out / "verdict" / "verdict-report.md"
-            report.write_text("# Verdict report\n\n" + "\n".join(lines) + "\n", encoding="utf-8")
+            verdict._write(report, "# Verdict report\n\n" + "\n".join(lines) + "\n")
             print(f"{counts['rated']} seams have a verdict from {counts['files']} file(s): {counts['guard']} guard, "
                   f"{counts['collapse']} collapse ({counts['reversible_easy']} easy to undo). {counts['missing']} have "
                   f"none. {counts['earlier']} are from an earlier run. Written to {out / 'verdict' / verdict.OUTPUT}. Report: {report}. The registry is unchanged.")
@@ -390,6 +391,45 @@ def cmd_verify(args):
 
 def _out(args):
     return Path(args.out) if args.out else Path(args.root) / ".seams-scan"
+
+
+def _leads_outside(root, path):
+    """True when writing `path` would land outside `root`, through a link at any level."""
+    real = Path(root).resolve()
+    full = Path(path).resolve()
+    return full != real and real not in full.parents
+
+
+def link_problem(args):
+    """Why this command could write or delete files outside the repo through a link, or None.
+
+    A repo can commit its own .seams-scan, with links in it that point anywhere. Every command that
+    takes --out writes there, and several first delete what an earlier run left. seamreg never makes a
+    link in that folder, so any link there stops the command. The files seamreg keeps in the repo
+    itself may be links, but only to a place inside the repo. A path the user typed is the user's choice."""
+    has_out = hasattr(args, "out")
+    root = Path(getattr(args, "root", "."))
+    targets = []
+    if args.func is cmd_init:
+        targets.append(root / args.checker)
+    if has_out or args.func is cmd_init:
+        if not getattr(args, "registry", None):
+            targets.append(root / checker.REGISTRY)
+        from seams.scan import BASELINE
+        targets.append(root / BASELINE)
+    for t in targets:
+        if _leads_outside(root, t):
+            return f"{t} leads outside the repo through a link"
+    if not has_out:
+        return None
+    out = _out(args)
+    if out.is_symlink():
+        return f"{out} is a link"
+    for folder, dirs, files in os.walk(out):  # does not go into linked folders
+        for name in sorted(dirs + files):
+            if os.path.islink(os.path.join(folder, name)):
+                return f"{Path(folder) / name} is a link"
+    return None
 
 
 def cmd_mcp(args):
@@ -525,13 +565,14 @@ def _spend_notes(st):
 
 def cmd_spend(args):
     from seams import spend
-    st = spend.state(_out(args))
+    out = _out(args)
+    st = spend.state(out, spend.last_run(out))
     if args.json:
         print(json.dumps(st, indent=1))
     elif st["run"] is None:
-        print("No run is open.")
+        print("No run is recorded.")
     else:
-        print(f"run {st['run']} ({st['preset']}): ${st['recorded']:,.2f} spent against an estimate of "
+        print(f"run {st['run']} ({st['preset']}, {st['status']}): ${st['recorded']:,.2f} spent against an estimate of "
               f"{_dollars(st['estimate'])}, {len(st['agents'])} agent(s) finished" + _spend_notes(st) + ".")
     return 0
 
@@ -877,7 +918,7 @@ def build_parser():
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_run)
 
-    p = sub.add_parser("spend", help="the open run's spend so far, against its estimate")
+    p = sub.add_parser("spend", help="the last run's spend against its estimate, open or closed")
     p.add_argument("--root", default=".")
     p.add_argument("--out", help="the scan's output folder (default: <root>/.seams-scan)")
     p.add_argument("--json", action="store_true")
@@ -923,6 +964,11 @@ def build_parser():
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
+    problem = link_problem(args)
+    if problem:
+        print(f"seams: {problem}. seams writes and deletes files there, so it stopped before it changed anything. "
+              "Check where the link points, remove it, and run the command again.", file=sys.stderr)
+        return 2
     return args.func(args)
 
 
