@@ -32,6 +32,7 @@ import unicodedata
 from pathlib import Path, PurePosixPath
 
 from seams import check
+from seams.scan import MARK
 from seams.scan.inventory import kind_of
 
 BATCH = 15
@@ -183,8 +184,8 @@ def write_packets(registry_path, root, out, batch=BATCH, ids=None):
     _refuse_tracked(base, root)
     (base / "packets").mkdir(parents=True, exist_ok=True)
     (base / "results").mkdir(exist_ok=True)
-    # The packets hold this machine's paths, and only `seams scan` makes the whole folder ignore itself.
-    (base / ".gitignore").write_text("*\n", encoding="utf-8")
+    # The packets hold this machine's paths. A run that skipped `seams scan` may have no ignore above them.
+    (base / ".gitignore").write_text(MARK, encoding="utf-8")
     packets = list((base / "packets").glob("*.md"))
     last = max((_number(p) for p in packets + list((base / "results").glob("*.json"))), default=0)
     for old in packets:
