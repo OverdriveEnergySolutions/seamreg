@@ -182,11 +182,34 @@ def test_stop_names_stale_notes(repo):
     data["notes"] = ["rules"]
     (repo / "seams.json").write_text(json.dumps(data))
     (repo / "api/status.py").write_text("y\n")
-    out = stop(repo)
-    assert "--notes" in out["reason"]
+    assert "the note is missing" in stop(repo)["reason"]
+    assert check.main(["--root", str(repo), "--notes"]) == 0
+    assert "the note is" not in stop(repo)["reason"]
+    data["seams"][0]["must_agree"] = "Another rule."
+    (repo / "seams.json").write_text(json.dumps(data))
+    assert "the note is out of date" in stop(repo)["reason"]
 
 
 # --- the primitive line -------------------------------------------------------------
+
+def write_map(repo, **over):
+    p = {"id": "status", "name": "StatusList", "summary": "The statuses.", "code": ["api/status.py"], "seams": [SEAM["id"]]}
+    (repo / "primitives.json").write_text(json.dumps({"primitives_version": 1, "primitives": [{**p, **over}]}))
+
+
+def test_stop_names_a_map_the_check_rejects(repo):
+    write_map(repo, code=["api/gone.py"])
+    (repo / "api/status.py").write_text("y\n")
+    assert "code 'api/gone.py' does not exist" in stop(repo)["reason"]
+
+
+def test_an_edit_to_the_map_alone_blocks_only_when_it_broke_the_check(repo):
+    write_map(repo)
+    assert stop(repo) is None
+    write_map(repo, seams=["nope"])
+    reason = stop(repo)["reason"]
+    assert "seam 'nope' is not in seams.json" in reason and "record what this change taught you" not in reason
+
 
 def test_bash_and_stop_hooks_name_the_primitive(repo):
     (repo / "primitives.json").write_text(json.dumps({"primitives_version": 1, "primitives": [

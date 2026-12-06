@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from seams import check, cli
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -138,3 +140,91 @@ def test_copied_checker_reads_the_map_alone(tmp_path):
     out = subprocess.run([sys.executable, str(script), "--root", str(root), "--changed", "app/a.py"],
                          capture_output=True, text=True)
     assert "primitive: OrderStatus" in out.stdout
+
+
+def test_a_broken_registry_gets_its_message_not_a_crash(tmp_path, capsys):
+    root = repo(tmp_path, [prim()])
+    no_id = {k: v for k, v in seam("statuses").items() if k != "id"}
+    for bad in ({"schema_version": 1, "seams": [no_id]}, {"schema_version": 1, "seams": None},
+                {"schema_version": 1, "seams": ["x"]}, []):
+        (root / "seams.json").write_text(json.dumps(bad))
+        assert check.main(["--root", str(root)]) == 1
+        assert "seams.json" in capsys.readouterr().out
+        assert check.main(["--root", str(root), "--notes"]) == 1
+
+
+def test_a_broken_map_leaves_the_notes_alone(tmp_path, capsys):
+    root = repo(tmp_path, [prim()])
+    reg = json.loads((root / "seams.json").read_text())
+    (root / "seams.json").write_text(json.dumps({**reg, "notes": "rules"}))
+    assert check.main(["--root", str(root), "--notes"]) == 0
+    note = root / ".claude/rules/seams/statuses.md"
+    before = note.read_text()
+    for text in (json.dumps({"primitives_version": 1, "primitives": [prim(owner="me")]}), "{not json",
+                 json.dumps({"primitives_version": 1, "primitives": [prim(code=["app/gone.py"])]})):
+        (root / "primitives.json").write_text(text)
+        assert check.main(["--root", str(root), "--notes"]) == 1
+        assert "primitives.json" in capsys.readouterr().out
+        assert note.read_text() == before
+
+
+def test_a_folder_only_a_cache_keeps_is_not_a_home(tmp_path):
+    root = repo(tmp_path, [prim(code=["app/legacy"])])
+    (root / "app/legacy/__pycache__").mkdir(parents=True)
+    (root / "app/legacy/__pycache__/x.pyc").write_bytes(b"x")
+    assert "is a folder with no files" in errors(root)[0]
+    (root / "app/legacy/x.py").write_text("x\n")
+    assert errors(root) == []
+
+
+def test_mcp_check_and_get_know_the_map(tmp_path):
+    root = repo(tmp_path, [prim()])
+    assert check.mcp_call(root, "seams_check", {}).startswith("seams: ok")
+    entry, line = check.mcp_call(root, "seams_get", {"id": "statuses"}).split("\n\n")
+    assert json.loads(entry) == seam("statuses") and line.startswith("primitive: OrderStatus (app/status.py)")
+    (root / "primitives.json").write_text(json.dumps({"primitives_version": 1, "primitives": [prim(code=["app/gone.py"])]}))
+    assert "app/gone.py" in check.mcp_call(root, "seams_check", {})
+
+
+def test_apply_refuses_a_proposal_that_drops_a_linked_seam(tmp_path):
+    from seams import merge
+    root = repo(tmp_path, [prim()])
+    before = (root / "seams.json").read_bytes()
+    (root / "seams.proposed.json").write_text(json.dumps({"schema_version": 1, "seams": [seam("other")]}))
+    _, found = merge.apply_proposal(root, root)
+    assert "seam 'statuses' is not in seams.json" in found[0]
+    assert (root / "seams.json").read_bytes() == before
+
+
+def test_the_pr_comment_says_the_list_may_not_be_all(tmp_path, capsys):
+    root = repo(tmp_path, [prim(name="Odd ` name")])
+    check.main(["--root", str(root), "--changed", "app/a.py", "--markdown"])
+    out = capsys.readouterr().out
+    assert "The copies listed may not be all of them." in out
+    assert "Primitive: Odd &#96; name (`app/status.py`)" in out
+
+
+def test_notes_warn_when_the_copied_checker_is_another_version(tmp_path, capsys):
+    root = repo(tmp_path, [prim()])
+    cli.main(["init", "--root", str(root)])
+    reg = json.loads((root / "seams.json").read_text())
+    (root / "seams.json").write_text(json.dumps({**reg, "notes": "rules"}))
+    capsys.readouterr()
+    assert cli.main(["notes", "--root", str(root)]) == 0
+    assert "warning" not in capsys.readouterr().err
+    copy = root / "scripts/seams_check.py"
+    copy.write_text(copy.read_text().replace(f'__version__ = "{check.__version__}"', '__version__ = "0.3.0"'))
+    assert cli.main(["notes", "--root", str(root)]) == 0
+    assert "seams init --upgrade" in capsys.readouterr().err
+
+
+def test_a_verdict_packet_names_the_primitive(tmp_path):
+    root = repo(tmp_path, [prim()], seams=[seam("statuses"), seam("other")])
+    assert cli.main(["verdict", "--root", str(root)]) == 0
+    text = (root / ".seams-scan/verdict/packets/vd-01.md").read_text()
+    assert text.count("- Primitive: OrderStatus (`app/status.py`).") == 1
+
+
+def test_schema_prints_one_schema_at_a_time():
+    with pytest.raises(SystemExit):
+        cli.main(["schema", "--settings", "--primitives"])

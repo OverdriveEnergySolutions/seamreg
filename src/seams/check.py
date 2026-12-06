@@ -19,13 +19,14 @@ copy that nobody listed, so a pass never means the registry is complete.
 An optional primitives.json beside seams.json maps the repo's primitives: the
 modules other code should reuse. A primitive can name the seams whose knowledge
 it holds. The check fails when that file breaks its schema, names a path that
-matches nothing, or names a seam that does not exist. Every answer about such
-a seam names the primitive, so an agent reuses it instead of adding a copy.
+matches nothing, or names a seam that does not exist. The hooks, notes, lookups
+and pull request comment name the primitive when they name such a seam, so an
+agent reuses it instead of adding a copy.
 
 It also answers a second question for a change: which seams does it touch,
 and which of their copies did it leave alone? That lookup reads only
-seams.json and the list of changed files, never the whole tree, so it is fast
-enough for a hook on every edit.
+seams.json, primitives.json and the list of changed files, never the whole
+tree, so it is fast enough for a hook on every edit.
 
 This file uses only the standard library and imports nothing from the seams
 package. `seams init` copies it into a repo unchanged, and CI runs that copy:
@@ -267,10 +268,10 @@ PRIMITIVES_SCHEMA = {
                              "description": "Repo-relative files, folders or globs that hold it. Prefer a "
                              "folder or a glob to a long list of files."},
                     "use": {**_TEXT, "description": "How other code uses it, such as an import line."},
-                    "docs": {"type": "array", "items": _TEXT, "description": "Docs that explain it."},
+                    "docs": {"type": "array", "items": _TEXT, "description": "Repo-relative paths of docs that explain it, not URLs."},
                     "seams": {"type": "array", "items": {"type": "string", "pattern": _SLUG},
                               "description": "Ids of seams in seams.json whose knowledge this primitive holds, "
-                              "or should hold. Every answer about one of these seams names this primitive."},
+                              "or should hold. An answer about one of these seams names this primitive."},
                 },
             },
         },
@@ -299,10 +300,10 @@ def _load_primitives(root):
 def primitives_errors(root, registry):
     """Problems with <root>/primitives.json against the repo and `registry`. No file means no problems."""
     data, errors = _load_primitives(root)
-    if data is None:
-        return errors
+    if data is None or validate_errors(registry):
+        return errors  # check() names what is wrong with a broken registry
     repo = Repo(root)
-    seam_ids = {s["id"] for s in registry.get("seams", [])}
+    seam_ids = {s["id"] for s in registry["seams"]}
     seen, owner = set(), {}
     for p in data["primitives"]:
         at = f"{PRIMITIVES}: primitive '{p['id']}'"
@@ -313,7 +314,10 @@ def primitives_errors(root, registry):
             for path in p.get(field, []):
                 full = Path(root) / path
                 if not path_problem(path) and full.is_dir() and repo.inside(full):
-                    continue  # a folder is a fine home for a primitive
+                    # A folder is a fine home for a primitive, but not one that only a cache keeps on disk.
+                    if not Repo(full).files():
+                        errors.append(f"{at}: {field} '{path}' is a folder with no files")
+                    continue
                 files, problem = repo.resolve(path)
                 if problem:
                     errors.append(f"{at}: {field} '{path}' {problem}")
@@ -694,6 +698,7 @@ COMMENT_LIMIT = 60000  # GitHub refuses a comment over 65,536 characters
 
 def _md_plain(s):
     s = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    s = s.replace("`", "&#96;")  # a backtick with no partner would open a code span that runs into the next path
     return re.sub(r"@(?=\w)", "@&#8203;", s)
 
 
@@ -724,7 +729,7 @@ def _md_seam(seam, hit, rest, prims=None):
     if prims and seam["id"] in prims:
         p = prims[seam["id"]]
         lines.append(f"- Primitive: {_md_text(p['name'])} ({', '.join(_md_path(c) for c in p['code'])}). "
-                     "Reuse it instead of adding a copy.")
+                     "Reuse it instead of adding a copy. The copies listed may not be all of them.")
     if seam.get("intentional_differences"):
         lines.append(f"- Deliberate differences: {_md_text(seam['intentional_differences'])}")
     if seam.get("drift"):
@@ -936,11 +941,15 @@ def run_stop_hook(stdin, root=None):
         changed = sorted({r for r in (relative(f, root) for f in raw) if r})
         partial = [(s, h, r) for s, h, r in lookup(data, changed) if r]
         prims = primitives_for(root)
+        errors = all_errors(data, root) if changed else []
     except Exception:
         return None
-    own = [c for c in changed if c != REGISTRY and not c.startswith(NOTES_DIR + "/")]
-    if not own:
-        return None
+    own = [c for c in changed if c not in (REGISTRY, PRIMITIVES) and not c.startswith(NOTES_DIR + "/")]
+    broken = ["`python3 scripts/seams_check.py` fails, and CI runs it. If a note is out of date, run it with `--notes` "
+              "first. Then run it again and fix what it reports:\n" + "\n".join(f"- {e}" for e in errors[:10])
+              ] if errors else []
+    if not own:  # only the registry, the map or the notes changed: speak up only when that broke the check
+        return {"decision": "block", "reason": "Before you finish: " + broken[0]} if broken else None
     text = []
     if partial:
         text += ["Before you finish: your changes touch a copy of a seam (knowledge kept in more than one file that "
@@ -950,11 +959,7 @@ def run_stop_hook(stdin, root=None):
     # The ref name can come from a remote (origin/HEAD) and goes into a command the agent may run.
     safe = base_ref if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}", base_ref) else "<base branch>"
     text += [RECORD_REMINDER.format(base=safe)]
-    errors = check(data, root)
-    if errors:  # notes left stale by an edit to seams.json, or a copy that no longer exists
-        text += ["seams.json or its notes are out of date: run `python3 scripts/seams_check.py --notes`, then "
-                 "`python3 scripts/seams_check.py`, and fix what it reports:\n" + "\n".join(f"- {e}" for e in errors[:10])]
-    return {"decision": "block", "reason": "\n\n".join(text)}
+    return {"decision": "block", "reason": "\n\n".join(text + broken)}
 
 
 RECORD_REMINDER = (
@@ -1363,12 +1368,26 @@ def _branch_base(root):
     return None
 
 
+def all_errors(data, root):
+    """Every problem the plain check fails on: the registry, the settings, the primitives map and the notes.
+    The Stop hook and the MCP check use it too, so they never pass what CI will reject."""
+    errors = check(data, root) + settings_errors(root) + primitives_errors(root, data)
+    if errors or not data.get("notes"):
+        return errors
+    want, errors, _ = plan_notes(data, root)
+    for mode in NOTE_FILES:  # notes in an ignored folder stay on one machine; CI never sees them
+        if mode in note_modes(data) and _ignored(root, _note_file(mode, "x")):
+            want = {k: v for k, v in want.items() if not _owned_note_file(mode, k)}
+    return errors + [f"{rel}: the note is {'missing' if not (Path(root) / rel).exists() else 'out of date'}. "
+                     "Run python3 scripts/seams_check.py --notes" for rel in sorted(want)]
+
+
 def mcp_call(root, name, arguments):
     """The text answer of one tool call. Raises ValueError for a bad call."""
     arguments = arguments or {}
     if name == "seams_check":
-        errors = check(load(root / REGISTRY), root)
-        return ("seams: ok. Every listed copy, symbol and tie exists." if not errors else
+        errors = all_errors(load(root / REGISTRY), root)
+        return ("seams: ok. Every listed copy, symbol, tie and primitive exists." if not errors else
                 "\n".join(errors + [f"seams: {len(errors)} problem(s)."]))
     data = _mcp_registry(root)
     if name == "seams_for_files":
@@ -1406,7 +1425,9 @@ def mcp_call(root, name, arguments):
     if name == "seams_get":
         for s in data["seams"]:
             if s["id"] == arguments.get("id"):
-                return json.dumps(s, indent=2)
+                p = primitives_for(root).get(s["id"])
+                # After the entry, not in it: seams.json has no such field, and an agent may copy the entry.
+                return json.dumps(s, indent=2) + (f"\n\n{primitive_text(p)}" if p else "")
         raise ValueError(f"no seam with the id {arguments.get('id')!r}")
     raise ValueError(f"unknown tool {name!r}")
 
@@ -1538,11 +1559,11 @@ def main(argv=None):
         return 2
 
     if args.notes:
-        errors = check(data, root)
+        errors = check(data, root) + primitives_errors(root, data)
         if errors:
             for e in errors:
                 print(e)
-            print("seams: fix the registry before writing notes from it.")
+            print("seams: fix this before writing notes. No note changed.")
             return 1
         if not data.get("notes"):
             print(f"seams: seams.json has no \"notes\" setting. Add {_notes_mode_hint(root)}.",
@@ -1617,15 +1638,7 @@ def main(argv=None):
               f"{len(untied)} of them have no full tie.")
         return 1 if args.fail_untied and untied else 0
 
-    errors = check(data, root) + settings_errors(root) + primitives_errors(root, data)
-    if not errors and data.get("notes"):
-        want, note_errors, _ = plan_notes(data, root)
-        errors += note_errors
-        for mode in NOTE_FILES:  # notes in an ignored folder stay on one machine; CI never sees them
-            if mode in note_modes(data) and _ignored(root, _note_file(mode, "x")):
-                want = {k: v for k, v in want.items() if not _owned_note_file(mode, k)}
-        errors += [f"{rel}: the note is {'missing' if not (root / rel).exists() else 'out of date'}. "
-                   "Run python3 scripts/seams_check.py --notes" for rel in sorted(want)]
+    errors = all_errors(data, root)
     for e in errors:
         print(e)
     if errors:

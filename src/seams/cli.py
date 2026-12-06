@@ -128,14 +128,20 @@ def cmd_init(args):
     return 0
 
 
-def cmd_check(args):
-    copy = Path(args.root) / args.checker
+def _warn_other_version(root, rel, notes=False):
+    """Say so when the repo's copy of the checker is not this version: CI runs the copy."""
+    copy = Path(root) / rel
     if copy.is_file():
         found = _checker_version(copy)
         if found != checker.__version__:
-            print(f"seams: warning: {args.checker} is checker {found or 'unknown'}, "
-                  f"this tool is {checker.__version__}. CI runs the copy. "
+            print(f"seams: warning: {rel} is checker {found or 'unknown'}, "
+                  f"this tool is {checker.__version__}. CI runs the copy"
+                  f"{', and it may call the notes this writes out of date' if notes else ''}. "
                   "Run `seams init --upgrade` to match them.", file=sys.stderr)
+
+
+def cmd_check(args):
+    _warn_other_version(args.root, args.checker)
     passthrough = ["--root", args.root]
     if args.registry:
         passthrough += ["--registry", args.registry]
@@ -155,6 +161,7 @@ def cmd_check(args):
 
 
 def cmd_notes(args):
+    _warn_other_version(args.root, DEFAULT_CHECKER, notes=True)
     return checker.main(["--root", args.root, "--notes"])
 
 
@@ -904,10 +911,11 @@ def build_parser():
     p.set_defaults(func=cmd_baseline)
 
     p = sub.add_parser("schema", help="print the registry JSON Schema")
-    p.add_argument("--settings", action="store_true",
-                   help="print the schema of seams.settings.json, the saved preset, instead")
-    p.add_argument("--primitives", action="store_true",
-                   help="print the schema of primitives.json, the map of the repo's primitives, instead")
+    which = p.add_mutually_exclusive_group()
+    which.add_argument("--settings", action="store_true",
+                       help="print the schema of seams.settings.json, the saved preset, instead")
+    which.add_argument("--primitives", action="store_true",
+                       help="print the schema of primitives.json, the map of the repo's primitives, instead")
     p.add_argument("--write", metavar="PATH", help="write it to PATH instead")
     p.set_defaults(func=cmd_schema)
     return ap

@@ -90,9 +90,11 @@ A module, component or data definition that other code imports: the building blo
 extend instead of copying. `primitives.json`, beside `seams.json`, maps them. Each entry gives an `id`,
 `name`, `summary` and `code` (files, folders or globs), and can give `use`, `docs` and `seams`. A seam
 can belong to one primitive. Then the hooks, notes, lookups and pull request comment name the
-primitive whenever they name the seam, and say that the copies listed may not be all of them. The file
-is optional and separate from `seams.json`, so an older checker copy never reads it
-([record 0004](decisions/0004-primitives-file.md)). `seams schema --primitives` prints its schema.
+primitive whenever they name the seam, and say that the copies listed may not be all of them. (The block
+in `CLAUDE.md` or `AGENTS.md` names the primitive and leaves that sentence out, to stay short.) An edit to
+the primitive's own file names the seam only when the seam lists that file as a copy, so list it. The file
+is optional and separate from `seams.json`, so an older checker copy never reads it. Replace an older copy
+before you write notes ([record 0004](decisions/0004-primitives-file.md)). `seams schema --primitives` prints its schema.
 
 ## Keeping copies in step
 

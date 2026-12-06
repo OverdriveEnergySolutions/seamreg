@@ -58,7 +58,7 @@
               "type": "string",
               "minLength": 1
             },
-            "description": "Docs that explain it."
+            "description": "Repo-relative paths of docs that explain it, not URLs."
           },
           "seams": {
             "type": "array",
@@ -66,7 +66,7 @@
               "type": "string",
               "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
             },
-            "description": "Ids of seams in seams.json whose knowledge this primitive holds, or should hold. Every answer about one of these seams names this primitive."
+            "description": "Ids of seams in seams.json whose knowledge this primitive holds, or should hold. An answer about one of these seams names this primitive."
           }
         }
       }
