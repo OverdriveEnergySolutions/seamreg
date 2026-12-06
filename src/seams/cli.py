@@ -94,6 +94,28 @@ def _claude_ignored(root):
     return checker._ignored(root, ".claude/settings.json")
 
 
+def _version_key(version):
+    return tuple(int(n) for n in re.findall(r"\d+", version or "")[:3])
+
+
+def _checker_copy(root):
+    """The repo-relative path of the repo's copy of the checker, or None. `seams init --checker` can put it anywhere."""
+    if (Path(root) / DEFAULT_CHECKER).is_file():
+        return DEFAULT_CHECKER
+    from seams.scan.inventory import CHECKER_HEAD
+    repo = checker.Repo(root)
+    for f in repo.files():
+        if f.endswith(".py"):
+            try:
+                with open(repo.root / f, "rb") as fh:
+                    head = fh.read(300).decode("utf-8", "replace")
+            except OSError:
+                continue
+            if CHECKER_HEAD in head:
+                return f
+    return None
+
+
 def _checker_version(path):
     m = re.search(r'^__version__ = "([^"]+)"', path.read_text(encoding="utf-8"), re.M)
     return m.group(1) if m else None
@@ -108,6 +130,11 @@ def cmd_init(args):
     dest = root / args.checker
     body = Path(checker.__file__).read_bytes()
 
+    found = _checker_version(dest) if dest.exists() else None
+    if _version_key(found) > _version_key(checker.__version__):
+        print(f"seams: {args.checker} is checker {found}, and this tool is older ({checker.__version__}). "
+              "Nothing changed. Update the seams tool instead.", file=sys.stderr)
+        return 1
     if dest.exists() and dest.read_bytes() != body and not args.upgrade:
         print(f"seams: {args.checker} exists and is not checker {checker.__version__} "
               f"(it is {_checker_version(dest) or 'unknown'}). "
@@ -135,10 +162,13 @@ def _warn_other_version(root, rel, notes=False):
     if copy.is_file():
         found = _checker_version(copy)
         if found != checker.__version__:
+            where = "" if rel == DEFAULT_CHECKER else f" --checker {shlex.quote(rel)}"
+            fix = ("Update the seams tool: it is older than the copy."
+                   if _version_key(found) > _version_key(checker.__version__) else
+                   f"Run `seams init --upgrade{where}` to match them.")
             print(f"seams: warning: {rel} is checker {found or 'unknown'}, "
                   f"this tool is {checker.__version__}. CI runs the copy"
-                  f"{', and it may call the notes this writes out of date' if notes else ''}. "
-                  "Run `seams init --upgrade` to match them.", file=sys.stderr)
+                  f"{', and it may call the notes this writes out of date' if notes else ''}. {fix}", file=sys.stderr)
 
 
 def cmd_check(args):
@@ -162,7 +192,9 @@ def cmd_check(args):
 
 
 def cmd_notes(args):
-    _warn_other_version(args.root, DEFAULT_CHECKER, notes=True)
+    copy = _checker_copy(args.root)
+    if copy:
+        _warn_other_version(args.root, copy, notes=True)
     return checker.main(["--root", args.root, "--notes"])
 
 

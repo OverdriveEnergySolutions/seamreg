@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -234,3 +236,151 @@ def test_a_repos_own_primitives_json_is_not_the_map(tmp_path):
     root = repo(tmp_path)
     (root / "primitives.json").write_text(json.dumps({"color": {"red": "#f00"}, "spacing": {"1": "4px"}}))
     assert check.main(["--root", str(root)]) == 0
+
+
+def git_repo(root):
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    return root
+
+
+def set_notes(root, notes):
+    reg = json.loads((root / "seams.json").read_text())
+    (root / "seams.json").write_text(json.dumps({**reg, "notes": notes}))
+
+
+def test_odd_entries_in_the_map_are_problems_not_crashes(tmp_path, capsys):
+    root = repo(tmp_path)
+    (root / "web/x").mkdir(parents=True)
+    (root / "web/x/page.tsx").write_text("x\n")  # so the bad class is compared with a name
+    for text, said in ((json.dumps({"primitives_version": 1, "primitives": [prim(code=["web/[user-id]/*.tsx"])]}), "matches no file"),
+                       (json.dumps({"primitives_version": 1, "primitives": [prim(code=["n" * 300])]}), "does not exist"),
+                       ("[" * 100000 + "]" * 100000, "seams.primitives.json")):
+        (root / "seams.primitives.json").write_text(text)
+        assert check.main(["--root", str(root)]) == 1
+        assert said in capsys.readouterr().out
+
+
+def test_a_folder_of_links_into_the_repo_is_a_home(tmp_path):
+    root = repo(tmp_path, [prim(code=["links"])])
+    (root / "links").mkdir()
+    (root / "links/app").symlink_to("../app")
+    assert errors(root) == []
+    (root / "links/app").unlink()
+    (root / "links/out").symlink_to(tmp_path.parent)
+    assert "is a folder with no files" in errors(root)[0]
+
+
+def test_a_folder_the_check_skips_is_not_a_home(tmp_path):
+    root = repo(tmp_path, [prim(code=["node_modules/@acme/ui"])])
+    (root / "node_modules/@acme/ui").mkdir(parents=True)
+    (root / "node_modules/@acme/ui/x.js").write_text("x\n")
+    assert "a folder the check never reads" in errors(root)[0]
+
+
+def test_another_worktree_inside_this_one_is_left_alone(tmp_path, capsys):
+    root = git_repo(repo(tmp_path))
+    set_notes(root, "claude-md")
+    assert check.main(["--root", str(root), "--notes"]) == 0
+    run = lambda *a: subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True,
+                                    capture_output=True)
+    run("add", "-A")
+    run("commit", "-qm", "x")
+    run("worktree", "add", "-q", ".claude/worktrees/feat")
+    other = root / ".claude/worktrees/feat/CLAUDE.md"
+    before = other.read_text()
+    assert check.BLOCK_START in before
+    assert check.main(["--root", str(root)]) == 0
+    assert check.main(["--root", str(root), "--notes"]) == 0
+    assert other.read_text() == before
+    assert not [f for f in check.Repo(root).files() if "worktrees" in f]
+    assert "app/a.py" in check.Repo(root / ".claude/worktrees/feat").files()  # it is a fine root itself
+
+
+def test_a_claude_md_git_ignores_gets_no_block_and_no_complaint(tmp_path):
+    root = git_repo(repo(tmp_path))
+    set_notes(root, "claude-md")
+    (root / ".gitignore").write_text("app/CLAUDE.md\n")
+    (root / "app/CLAUDE.md").write_text("mine\n")
+    assert check.main(["--root", str(root), "--notes"]) == 0
+    assert (root / "app/CLAUDE.md").read_text() == "mine\n"
+    assert check.BLOCK_START in (root / "CLAUDE.md").read_text()
+    (root / "app/CLAUDE.md").unlink()  # a clone does not have it
+    assert check.main(["--root", str(root)]) == 0
+
+
+def test_notes_only_this_machine_has_are_not_a_ci_failure(tmp_path, capsys):
+    root = git_repo(repo(tmp_path))
+    (root / ".gitignore").write_text(".claude\n")
+    set_notes(root, "rules")
+    assert check.main(["--root", str(root), "--notes"]) == 0
+    set_notes(root, "cursor")  # a pull changed the mode, and the old notes are still on disk
+    (root / ".cursor/rules/seams").mkdir(parents=True)
+    found = check.all_errors(check.load(root / "seams.json"), root)
+    assert [e.split(":")[0] for e in found] == [".cursor/rules/seams/statuses.mdc"]
+    (root / "elsewhere").mkdir()
+    shutil.rmtree(root / ".claude")
+    (root / ".claude").symlink_to("elsewhere")
+    set_notes(root, "rules")
+    shutil.rmtree(root / ".cursor")
+    assert check.all_errors(check.load(root / "seams.json"), root) == []
+
+
+def test_text_utf8_cannot_hold_never_empties_a_file(tmp_path, capsys):
+    root = repo(tmp_path, [prim(name="Order status \ud83d")])
+    set_notes(root, "claude-md")
+    (root / "CLAUDE.md").write_text("My own text.\n")
+    assert check.main(["--root", str(root), "--notes"]) == 1
+    assert "UTF-8 cannot save" in capsys.readouterr().out
+    assert (root / "CLAUDE.md").read_text() == "My own text.\n"
+
+
+def test_a_console_without_the_character_never_blocks_a_commit(tmp_path):
+    root = repo(tmp_path, [prim(use="app \u2192 status")])
+    out = subprocess.run([sys.executable, check.__file__, "--root", str(root), "--changed", "app/a.py"], capture_output=True,
+                         env={**os.environ, "PYTHONIOENCODING": "cp1252"})
+    assert out.returncode == 0 and b"app \\u2192 status" in out.stdout
+
+
+def test_another_registry_is_not_held_to_the_maps_seams(tmp_path, capsys):
+    root = repo(tmp_path, [prim()])
+    (root / "other.json").write_text(json.dumps({"schema_version": 1, "seams": [seam("other")]}))
+    assert check.main(["--root", str(root), "--registry", str(root / "other.json")]) == 0
+    assert check.main(["--root", str(root), "--registry", str(root / "seams.json")]) == 0
+    (root / "seams.json").write_text((root / "other.json").read_text())
+    assert check.main(["--root", str(root), "--registry", str(root / "seams.json")]) == 1
+
+
+def test_notes_find_the_copy_wherever_init_put_it(tmp_path, capsys):
+    root = repo(tmp_path, [prim()])
+    cli.main(["init", "--root", str(root), "--checker", "tools/check_seams.py"])
+    set_notes(root, "rules")
+    copy = root / "tools/check_seams.py"
+    current = copy.read_text()
+    capsys.readouterr()
+    cli.main(["notes", "--root", str(root)])
+    assert "warning" not in capsys.readouterr().err
+    copy.write_text(current.replace(f'__version__ = "{check.__version__}"', '__version__ = "0.3.0"'))
+    cli.main(["notes", "--root", str(root)])
+    assert "seams init --upgrade --checker tools/check_seams.py" in capsys.readouterr().err
+
+
+def test_a_newer_copy_is_never_replaced_by_an_older_one(tmp_path, capsys):
+    root = repo(tmp_path, [prim()])
+    cli.main(["init", "--root", str(root)])
+    set_notes(root, "rules")
+    copy = root / "scripts/seams_check.py"
+    newer = copy.read_text().replace(f'__version__ = "{check.__version__}"', '__version__ = "0.10.0"')
+    copy.write_text(newer)
+    capsys.readouterr()
+    cli.main(["notes", "--root", str(root)])
+    err = capsys.readouterr().err
+    assert "Update the seams tool" in err and "--upgrade" not in err
+    assert cli.main(["init", "--root", str(root), "--upgrade"]) == 1
+    assert copy.read_text() == newer
+
+
+def test_a_verdict_run_stops_on_a_broken_map(tmp_path, capsys):
+    root = repo(tmp_path, [prim(), prim("two", seams=[], usage="x")])
+    assert cli.main(["verdict", "--root", str(root)]) == 2
+    assert "unknown field 'usage'" in capsys.readouterr().err
+    assert not (root / ".seams-scan").exists()

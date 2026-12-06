@@ -54,6 +54,7 @@ import subprocess
 import json
 import os
 import re
+import shlex
 import stat
 import sys
 from pathlib import Path
@@ -292,17 +293,22 @@ def _load_primitives(root):
         return None, [f"{PRIMITIVES}: {e}"]
     except UnicodeDecodeError:
         return None, [f"{PRIMITIVES}: not UTF-8 text. Save it as UTF-8."]
+    except RecursionError:
+        return None, [f"{PRIMITIVES}: nested too deeply to read"]
+    except OSError as e:
+        return None, [f"{PRIMITIVES}: cannot be read: {e.strerror}"]
     errors = []
     validate(data, PRIMITIVES_SCHEMA, PRIMITIVES, errors)
     return (None if errors else data), errors
 
 
-def primitives_errors(root, registry):
-    """Problems with <root>/seams.primitives.json against the repo and `registry`. No file means no problems."""
+def primitives_errors(root, registry, repo=None, links=True):
+    """Problems with <root>/seams.primitives.json against the repo and `registry`. No file means no problems.
+    `links` False leaves out the seam ids: the map belongs to <root>/seams.json, not to another registry."""
     data, errors = _load_primitives(root)
     if data is None or validate_errors(registry):
         return errors  # check() names what is wrong with a broken registry
-    repo = Repo(root)
+    repo = repo or Repo(root)
     seam_ids = {s["id"] for s in registry["seams"]}
     seen, owner = set(), {}
     for p in data["primitives"]:
@@ -313,15 +319,18 @@ def primitives_errors(root, registry):
         for field in ("code", "docs"):
             for path in p.get(field, []):
                 full = Path(root) / path
-                if not path_problem(path) and full.is_dir() and repo.inside(full):
+                if not path_problem(path) and os.path.isdir(full) and repo.inside(full):
                     # A folder is a fine home for a primitive, but not one that only a cache keeps on disk.
-                    if not Repo(full).files():
+                    skipped = next((part for part in path.split("/") if part in SKIP_DIRS), None)
+                    if skipped:
+                        errors.append(f"{at}: {field} '{path}' is in '{skipped}', a folder the check never reads")
+                    elif not repo.holds_a_file(path):
                         errors.append(f"{at}: {field} '{path}' is a folder with no files")
                     continue
                 files, problem = repo.resolve(path)
                 if problem:
                     errors.append(f"{at}: {field} '{path}' {problem}")
-        for sid in p.get("seams", []):
+        for sid in p.get("seams", []) if links else []:
             if sid not in seam_ids:
                 errors.append(f"{at}: seam '{sid}' is not in {REGISTRY}")
             elif sid in owner:
@@ -462,7 +471,23 @@ def _glob_match(parts, segs):
         return not segs
     if parts[0] == "**":
         return any(_glob_match(parts[1:], segs[i:]) for i in range(len(segs) + 1))
-    return bool(segs) and fnmatch.fnmatchcase(segs[0], parts[0]) and _glob_match(parts[1:], segs[1:])
+    return bool(segs) and _segment_match(segs[0], parts[0]) and _glob_match(parts[1:], segs[1:])
+
+
+def _segment_match(name, pattern):
+    try:
+        return fnmatch.fnmatchcase(name, pattern)
+    except re.error:  # Python 3.9 cannot read [user-id] as a class (r-i is a backward range): take it as a name
+        return name == pattern
+
+
+def _is_worktree(folder):
+    """True for a git worktree: another checkout of a repo, with files that are not this checkout's."""
+    try:
+        with open(os.path.join(folder, ".git"), "rb") as fh:
+            return b"/worktrees/" in fh.read(2000).replace(b"\\", b"/")
+    except OSError:
+        return False  # .git is a folder: a repo of its own
 
 
 class Repo:
@@ -470,12 +495,9 @@ class Repo:
 
     def __init__(self, root):
         self.root = Path(root)
+        self.real_root = Path(os.path.realpath(self.root))
         self._files = None
         self._text = {}
-
-    @property
-    def real_root(self):
-        return Path(os.path.realpath(self.root))
 
     def inside(self, full):
         """True when `full`, after following every link, is inside the repo."""
@@ -488,27 +510,46 @@ class Repo:
     def files(self):
         """Every regular file in the repo, by its path in the repo. A folder link is
         followed once when it stays inside the repo, so a cycle cannot loop. A link
-        that leads outside the repo, a FIFO or a socket is left out."""
+        that leads outside the repo, a FIFO or a socket is left out, and so is another
+        git worktree inside this one."""
         if self._files is None:
-            found, seen = [], set()
-            for here, dirs, names in os.walk(self.root, followlinks=True):
-                real = os.path.realpath(here)
-                if real in seen or not self.inside(here):
-                    dirs[:] = []
-                    continue
-                seen.add(real)
-                dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
-                rel = Path(here).relative_to(self.root).as_posix()
-                for n in sorted(names):
-                    full = os.path.join(here, n)
-                    try:
-                        regular = stat.S_ISREG(os.stat(full).st_mode)
-                    except OSError:
-                        continue
-                    if regular and self.inside(full):
-                        found.append(n if rel == "." else f"{rel}/{n}")
+            found, last, rel = [], None, ""
+            for here, n in self._walk(self.root):
+                if here != last:
+                    last, rel = here, Path(here).relative_to(self.root).as_posix()
+                found.append(n if rel == "." else f"{rel}/{n}")
             self._files = found
         return self._files
+
+    def holds_a_file(self, folder):
+        """True when the walk finds a file under `folder`, also when it is a link to a file elsewhere in the repo."""
+        return next(self._walk(self.root / folder), None) is not None
+
+    def _walk(self, start):
+        """(folder, name) of each file under `start`. Only a link needs its real path looked up: a hook runs
+        this on repos with many thousands of files."""
+        start, real_of, seen = str(start), {}, set()
+        for here, dirs, names in os.walk(start, followlinks=True):
+            parent, name = os.path.split(here)
+            real = (os.path.join(real_of[parent], name) if parent in real_of and not os.path.islink(here)
+                    else os.path.realpath(here))
+            if (real in seen or (real != str(self.real_root) and self.real_root not in Path(real).parents)
+                    or (here != start and ".git" in names and _is_worktree(here))):
+                dirs[:] = []
+                continue
+            seen.add(real)
+            real_of[here] = real
+            dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+            for n in sorted(names):
+                full = os.path.join(here, n)
+                try:
+                    mode = os.lstat(full).st_mode
+                    if stat.S_ISLNK(mode):
+                        mode = os.stat(full).st_mode if self.inside(full) else 0
+                except OSError:
+                    continue
+                if stat.S_ISREG(mode):
+                    yield here, n
 
     def is_regular(self, rel):
         full = self.root / rel
@@ -523,7 +564,7 @@ class Repo:
         if problem:
             return [], problem
         full = self.root / p
-        if full.exists() and not self.inside(full):
+        if os.path.exists(full) and not self.inside(full):
             return [], "leads outside the repo through a link"
         if self.is_regular(p):
             return [p], None
@@ -531,9 +572,9 @@ class Repo:
             parts = [s for s in p.split("/") if s not in ("", ".")]
             hits = [f for f in self.files() if _glob_match(parts, f.split("/"))]
             return hits, (None if hits else "matches no file")
-        if full.is_dir():
+        if os.path.isdir(full):
             return [], f"is a folder; name a file, or use a glob like '{p}/**/*'"
-        if not full.is_file():
+        if not os.path.isfile(full):
             return [], "does not exist"
         return [p], None
 
@@ -562,7 +603,7 @@ class Repo:
         return self.contains(files, name) or ("." in name and self.contains(files, name.rsplit(".", 1)[-1]))
 
 
-def check(data, root):
+def check(data, root, repo=None):
     """All problems with registry `data` for the repo at `root`. Empty means true."""
     errors = []
     validate(data, SCHEMA, "seams.json", errors)
@@ -570,7 +611,7 @@ def check(data, root):
         return errors  # the checks below assume the shape is right
     errors += [f"seams.json: notes: {e}" for e in note_conflicts(data)]
 
-    repo = Repo(root)
+    repo = repo or Repo(root)
     seen = {}
     for i, seam in enumerate(data["seams"]):
         sid = seam["id"]
@@ -782,7 +823,9 @@ def about(data, text):
 
 
 def _git(root, *a):
-    return subprocess.run(["git", "-C", str(root), *a], capture_output=True, text=True, timeout=60)
+    # The two settings keep git from running a command that a config shipped in the repo's files names.
+    return subprocess.run(["git", "-c", "safe.bareRepository=explicit", "-c", "core.fsmonitor=false", "-C", str(root), *a],
+                          capture_output=True, text=True, timeout=60)
 
 
 def _git_staged(root):
@@ -933,22 +976,27 @@ def run_stop_hook(stdin, root=None):
         bad = validate_errors(data)
         if bad:  # an edit broke the registry: say so once, since every later lookup is now silent
             return {"decision": "block", "reason": "Before you finish: seams.json no longer passes its own check, so "
-                    "the hooks and notes cannot read it. Fix these, run `python3 scripts/seams_check.py --notes`, then "
-                    "`python3 scripts/seams_check.py` until it says ok:\n" + "\n".join(f"- {e}" for e in bad[:10])
+                    f"the hooks and notes cannot read it. Fix these, run `python3 {_me(root)} --notes`, then "
+                    f"`python3 {_me(root)}` until it says ok:\n" + "\n".join(f"- {e}" for e in bad[:10])
                     + f"\nA seam's kind is one of: {', '.join(KINDS)}."}
         base, base_ref = _branch_base(root) or ("HEAD", "<base branch>")
         raw = drop_note_only(root, _worktree_changes(root, base), base, new_from_index=False)
         changed = sorted({r for r in (relative(f, root) for f in raw) if r})
         partial = [(s, h, r) for s, h, r in lookup(data, changed) if r]
         prims = primitives_for(root)
-        errors = all_errors(data, root) if changed else []
     except Exception:
         return None
+    me = _me(root)
+    try:  # on its own, so a problem here never hides the copies left behind
+        errors = all_errors(data, root, notes=any(_feeds_notes(c) for c in changed)) if changed else []
+    except Exception as e:
+        errors = [f"the check itself stopped: {type(e).__name__}: {e}"]
     own = [c for c in changed if c not in (REGISTRY, PRIMITIVES) and not c.startswith(NOTES_DIR + "/")]
-    broken = ["`python3 scripts/seams_check.py` fails, and CI runs it. If a note is out of date, run it with `--notes` "
+    broken = [f"`python3 {me}` fails. If a note is out of date, run it with `--notes` "
               "first. Then run it again and fix what it reports:\n" + "\n".join(f"- {e}" for e in errors[:10])
               ] if errors else []
-    if not own:  # only the registry, the map or the notes changed: speak up only when that broke the check
+    if not own and not (partial and PRIMITIVES in changed):
+        # Only the registry, the map or the notes changed: speak up only when that broke the check.
         return {"decision": "block", "reason": "Before you finish: " + broken[0]} if broken else None
     text = []
     if partial:
@@ -958,8 +1006,22 @@ def run_stop_hook(stdin, root=None):
         text += [describe(*f, prims=prims) for f in partial]
     # The ref name can come from a remote (origin/HEAD) and goes into a command the agent may run.
     safe = base_ref if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}", base_ref) else "<base branch>"
-    text += [RECORD_REMINDER.format(base=safe)]
+    text += [RECORD_REMINDER.format(base=safe, me=me)]
     return {"decision": "block", "reason": "\n\n".join(text + broken)}
+
+
+def _me(root):
+    """How a command in this repo names its copy of this file."""
+    rel = relative(str(Path(__file__).resolve()), root)
+    if not rel or {"site-packages", *SKIP_DIRS} & set(rel.split("/")):
+        return "scripts/seams_check.py"  # run from the installed package, not from the repo's copy
+    return shlex.quote(rel)
+
+
+def _feeds_notes(path):
+    """True for a file whose change can leave a note out of date."""
+    return (path in (REGISTRY, PRIMITIVES) or path.rsplit("/", 1)[-1] in ("CLAUDE.md", "AGENTS.md")
+            or any(_owned_note_file(m, path) for m in NOTE_FILES))
 
 
 RECORD_REMINDER = (
@@ -967,7 +1029,7 @@ RECORD_REMINDER = (
     "file must match and no seam in seams.json lists it (a list, a schema, a route and its docs, a limit and the "
     "text that states it), add that seam to seams.json now, with every copy you know of. Do this whether you "
     "updated the other copy or left it: a copy you named and left is the one the next change will miss. "
-    "After you edit seams.json, run `python3 scripts/seams_check.py --notes` and then `python3 scripts/seams_check.py`. "
+    "After you edit seams.json, run `python3 {me} --notes` and then `python3 {me}`. "
     "If the `seams` command is installed and this change goes to a pull request, also run "
     "`seams scan --since {base} --new` and add the real seams among its leads. If you found nothing new, "
     "finish as you were.")
@@ -1136,24 +1198,40 @@ def _eol(old_raw):
     return "\r\n" if old_raw and b"\r\n" in old_raw else "\n"
 
 
-def _ignored(root, rel):
+def _ignored_among(root, rels):
+    """The paths among `rels` that git ignores, so only this machine has them."""
+    ask = {}
+    for rel in rels:
+        # git refuses a question about a path behind a link, so ask about the link.
+        parts = rel.split("/")
+        link = next((i for i in range(1, len(parts)) if os.path.islink(os.path.join(root, *parts[:i]))), len(parts))
+        ask.setdefault("/".join(parts[:link]), []).append(rel)
+    if not ask:
+        return set()
     try:
-        return _git(root, "check-ignore", "-q", rel).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+        run = subprocess.run(["git", "-c", "safe.bareRepository=explicit", "-c", "core.fsmonitor=false", "-C", str(root),
+                              "check-ignore", "-z", "--stdin"],
+                             input=b"".join(os.fsencode(a) + b"\0" for a in ask), capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired, UnicodeEncodeError):
+        return set()
+    return {rel for a in run.stdout.split(b"\0") if a for rel in ask.get(os.fsdecode(a), [])}
 
 
-def plan_notes(data, root):
-    """({repo-relative path: text, or None to delete}, [errors], [warnings]) for the notes modes in `data`.
+def _ignored(root, rel):
+    return bool(_ignored_among(root, [rel]))
+
+
+def plan_notes(data, root, repo=None):
+    """({repo-relative path: text, or None to delete}, {path: error}, [warnings]) for the notes modes in `data`.
 
     Only files whose content must change are listed, with the line endings the file
     already uses. A file is never written through a link, never rewritten when it is
     not UTF-8, and a note file without the generated marker is never touched. Notes
     for a mode that is no longer asked for are removed."""
     modes = note_modes(data)
-    repo = Repo(root)
+    repo = repo or Repo(root)
     files = set(repo.files())
-    want, errors, warnings = {}, [], []
+    want, errors, warnings = {}, {}, []
     prims = primitives_for(root)
 
     def current(rel):
@@ -1190,22 +1268,22 @@ def plan_notes(data, root):
         if f not in notes and any(_owned_note_file(m, f) for m in NOTE_FILES) and GENERATED in repo.text(f):
             problem = unsafe_target(repo, f)
             if problem:
-                errors.append(f"{f}: {problem}. The notes writer will not delete it")
+                errors[f] = f"{f}: {problem}. The notes writer will not delete it"
             else:
                 want[f] = None
     for f, text in notes.items():
         problem = unsafe_target(repo, f)
         if problem:
-            errors.append(f"{f}: {problem}. The notes writer will not write it")
+            errors[f] = f"{f}: {problem}. The notes writer will not write it"
             continue
         try:
             now, raw = current(f)
         except UnicodeDecodeError:
-            errors.append(f"{f}: is not UTF-8 text. The notes writer will not rewrite it")
+            errors[f] = f"{f}: is not UTF-8 text. The notes writer will not rewrite it"
             continue
         if raw is not None and GENERATED not in now:
-            errors.append(f"{f}: was not written by seams, so the notes writer leaves it alone. "
-                          f"Rename it, or rename the seam '{owner[f]}'")
+            errors[f] = (f"{f}: was not written by seams, so the notes writer leaves it alone. "
+                         f"Rename it, or rename the seam '{owner[f]}'")
             continue
         if raw is None or now != text:
             want[f] = text.replace("\n", _eol(raw))
@@ -1215,11 +1293,13 @@ def plan_notes(data, root):
         mode = next((m for m in modes if m in NOTE_BLOCKS and NOTE_BLOCKS[m][0] == name), None)
         risks = NOTE_BLOCKS[mode][1] if mode else ()
         existing = {f for f in files if f.rsplit("/", 1)[-1] == name}
+        # A file git ignores is on this machine only, so a block there would be missing everywhere else.
+        homes = existing - _ignored_among(root, existing) if mode else existing
         blocks = {}
         for seam in data["seams"]:
             if seam["risk"] in risks:
                 for c in seam["copies"]:
-                    blocks.setdefault(_nearest(c["path"], existing, name), []).append((c["path"], seam))
+                    blocks.setdefault(_nearest(c["path"], homes, name), []).append((c["path"], seam))
         for f in sorted(existing | set(blocks)):
             block = _block(blocks[f], prims) if f in blocks else None
             if f not in blocks and ((Path(root) / f).is_symlink() or BLOCK_START not in repo.text(f)):
@@ -1228,12 +1308,12 @@ def plan_notes(data, root):
                 continue
             problem = unsafe_target(repo, f)
             if problem:
-                errors.append(f"{f}: {problem}. The notes writer will not write it")
+                errors[f] = f"{f}: {problem}. The notes writer will not write it"
                 continue
             try:
                 now, raw = current(f)
             except UnicodeDecodeError:
-                errors.append(f"{f}: is not UTF-8 text. The notes writer will not rewrite it")
+                errors[f] = f"{f}: is not UTF-8 text. The notes writer will not rewrite it"
                 continue
             if block and block.count("\n") > BLOCK_WARN_LINES:
                 warnings.append(f"{f}: the seams block is {block.count(chr(10))} lines. Consider "
@@ -1242,10 +1322,17 @@ def plan_notes(data, root):
             try:
                 new = _with_block(now, block)
             except ValueError as e:
-                errors.append(f"{f} {e}")
+                errors[f] = f"{f} {e}"
                 continue
             if new != now:
                 want[f] = new.replace("\n", _eol(raw))
+    for f, text in list(want.items()):
+        try:
+            (text or "").encode("utf-8")
+        except UnicodeEncodeError:  # JSON can hold half of a pair such as \ud83d, and opening the file would empty it
+            del want[f]
+            errors[f] = (f"{f}: its note would hold a character that UTF-8 cannot save, such as half of an emoji. "
+                         f"Fix the text in {REGISTRY} or {PRIMITIVES}. The file is unchanged")
     return want, errors, warnings
 
 
@@ -1368,18 +1455,19 @@ def _branch_base(root):
     return None
 
 
-def all_errors(data, root):
+def all_errors(data, root, notes=True, links=True):
     """Every problem the plain check fails on: the registry, the settings, the primitives map and the notes.
-    The Stop hook and the MCP check use it too, so they never pass what CI will reject."""
-    errors = check(data, root) + settings_errors(root) + primitives_errors(root, data)
-    if errors or not data.get("notes"):
+    The Stop hook and the MCP check use it too, so they never pass what CI will reject. The hook passes
+    `notes` False when no changed file can have made a note stale: planning the notes reads the whole tree."""
+    repo = Repo(root)
+    errors = check(data, root, repo) + settings_errors(root) + primitives_errors(root, data, repo, links)
+    if errors or not notes or not data.get("notes"):
         return errors
-    want, errors, _ = plan_notes(data, root)
-    for mode in NOTE_FILES:  # notes in an ignored folder stay on one machine; CI never sees them
-        if mode in note_modes(data) and _ignored(root, _note_file(mode, "x")):
-            want = {k: v for k, v in want.items() if not _owned_note_file(mode, k)}
-    return errors + [f"{rel}: the note is {'missing' if not (Path(root) / rel).exists() else 'out of date'}. "
-                     "Run python3 scripts/seams_check.py --notes" for rel in sorted(want)]
+    want, bad, _ = plan_notes(data, root, repo)
+    local = _ignored_among(root, [*want, *bad])  # CI never sees these
+    return [e for f, e in bad.items() if f not in local] + [
+        f"{rel}: the note is {'missing' if not (Path(root) / rel).exists() else 'out of date'}. "
+        f"Run python3 {_me(root)} --notes" for rel in sorted(set(want) - local)]
 
 
 def mcp_call(root, name, arguments):
@@ -1517,6 +1605,9 @@ def main(argv=None):
                     "(the CI snippet posts it)")
     ap.add_argument("--version", action="version", version=f"seams_check {__version__}")
     args = ap.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):  # a Windows console may not have every character: show its code instead
+            stream.reconfigure(errors="backslashreplace")
 
     if args.schema:
         print(json.dumps(SCHEMA, indent=2))
@@ -1558,8 +1649,10 @@ def main(argv=None):
         print(f"seams: {reg} is not UTF-8 text. Save it as UTF-8.", file=sys.stderr)
         return 2
 
+    # The map belongs to the root's own registry, so its seam ids mean nothing in another one.
+    links = os.path.realpath(reg) == os.path.realpath(root / REGISTRY)
     if args.notes:
-        errors = check(data, root) + primitives_errors(root, data)
+        errors = check(data, root) + primitives_errors(root, data, links=links)
         if errors:
             for e in errors:
                 print(e)
@@ -1572,7 +1665,7 @@ def main(argv=None):
         want, errors, warnings = plan_notes(data, root)
         for w in warnings:
             print(f"seams: warning: {w}", file=sys.stderr)
-        for e in errors:
+        for e in errors.values():
             print(e)  # a file with damaged markers is left out of `want`, so it is never written
         write_notes(root, want)
         for rel, text in sorted(want.items()):
@@ -1638,7 +1731,7 @@ def main(argv=None):
               f"{len(untied)} of them have no full tie.")
         return 1 if args.fail_untied and untied else 0
 
-    errors = all_errors(data, root)
+    errors = all_errors(data, root, links=links)
     for e in errors:
         print(e)
     if errors:

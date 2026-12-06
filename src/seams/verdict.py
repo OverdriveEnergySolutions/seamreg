@@ -171,6 +171,10 @@ def write_packets(registry_path, root, out, batch=BATCH, ids=None):
     if batch < 1:
         raise ValueError("--batch must be 1 or more")
     data = _load_valid(registry_path)
+    own = os.path.realpath(registry_path) == os.path.realpath(Path(root) / check.REGISTRY)
+    bad = check.primitives_errors(root, data, links=own)
+    if bad:  # the packets would leave the primitives out, or name one that is gone, and the raters cost money
+        raise ValueError(f"fix {check.PRIMITIVES} first: {'; '.join(bad[:3])}")
     if ids is not None:
         if not ids:
             raise ValueError("--ids names no seam")

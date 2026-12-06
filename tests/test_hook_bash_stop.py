@@ -5,6 +5,7 @@ import io
 import json
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -209,6 +210,50 @@ def test_an_edit_to_the_map_alone_blocks_only_when_it_broke_the_check(repo):
     write_map(repo, seams=["nope"])
     reason = stop(repo)["reason"]
     assert "seam 'nope' is not in seams.json" in reason and "record what this change taught you" not in reason
+
+
+def test_a_problem_in_the_check_never_hides_a_copy_left_behind(repo, monkeypatch):
+    (repo / "api/status.py").write_text("y\n")
+    write_map(repo, code=["n" * 300])
+    reason = stop(repo)["reason"]
+    assert "not changed: web/status.ts" in reason and "does not exist" in reason
+    monkeypatch.setattr(check, "all_errors", lambda *a, **k: 1 / 0)
+    reason = stop(repo)["reason"]
+    assert "not changed: web/status.ts" in reason and "ZeroDivisionError" in reason
+
+
+def test_a_map_that_is_itself_a_copy_is_named_when_it_changes_alone(repo):
+    data = json.loads((repo / "seams.json").read_text())
+    data["seams"][0]["copies"] = [{"path": "seams.primitives.json"}, {"path": "README.md"}]
+    (repo / "seams.json").write_text(json.dumps(data))
+    write_map(repo, seams=[])
+    assert "not changed: README.md" in stop(repo)["reason"]
+
+
+def test_stop_plans_the_notes_only_when_a_change_can_make_one_stale(repo, monkeypatch):
+    data = json.loads((repo / "seams.json").read_text())
+    (repo / "seams.json").write_text(json.dumps({**data, "notes": "rules"}))
+    assert check.main(["--root", str(repo), "--notes"]) == 0
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "notes")
+    calls = []
+    real = check.plan_notes
+    monkeypatch.setattr(check, "plan_notes", lambda *a, **k: calls.append(1) or real(*a, **k))
+    (repo / "README.md").write_text("y\n")
+    stop(repo)
+    assert calls == []
+    (repo / ".claude/rules/seams/order-statuses.md").unlink()
+    assert "the note is missing" in stop(repo)["reason"] and calls == [1]
+
+
+def test_the_stop_hook_names_the_copy_of_the_checker_that_runs(repo):
+    (repo / "tools").mkdir()
+    (repo / "tools/check_seams.py").write_text(open(check.__file__).read())
+    git(repo, "add", "-A")
+    (repo / "api/status.py").write_text("y\n")
+    out = subprocess.run([sys.executable, str(repo / "tools/check_seams.py"), "--stop-hook"], text=True,
+                         input=json.dumps({"cwd": str(repo)}), capture_output=True).stdout
+    assert "python3 tools/check_seams.py --notes" in out and "scripts/seams_check.py" not in out
 
 
 def test_bash_and_stop_hooks_name_the_primitive(repo):

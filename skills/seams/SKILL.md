@@ -51,7 +51,7 @@ A **primitive** is a module, component or data definition that other code import
 
 - **Before you build,** read `seams.primitives.json` if it exists. Extend a primitive instead of writing another copy of what it holds.
 - **When an answer names a primitive for a seam,** use it. The copies listed may not be all of them, so still search for others.
-- **When you add a primitive,** add it to `seams.primitives.json` in the same change. The plain check fails when a primitive names a path that matches nothing or a seam that does not exist. Run `seams notes` after you change it if the registry has a `"notes"` setting: the notes name the primitive. If the command warns that the repo's checker copy is another version, run `seams init --upgrade` first, or CI calls the new notes out of date.
+- **When you add a primitive,** add it to `seams.primitives.json` in the same change. The plain check fails when a primitive names a path that matches nothing or a seam that does not exist. Run `seams notes` after you change it if the registry has a `"notes"` setting: the notes name the primitive. If the command warns that the repo's checker copy is another version, do what the warning says first, or CI can call the new notes out of date.
 - **List the primitive's own file as a copy** in each seam it holds. An edit to that file then names the other copies.
 
 `seams verdict` says for each seam whether its copies must stay apart (guard) or could live in one place (collapse). A collapse names its target: the file that would hold the knowledge.

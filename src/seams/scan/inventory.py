@@ -55,12 +55,12 @@ SCHEMA_DUMP = re.compile(r"(?:^|/)db/(?:schema\.rb|structure\.sql)$")
 OWN_FILES = {check.REGISTRY, "seams.baseline.json", check.SETTINGS, check.PRIMITIVES}
 # Note files come from the checker's own table, so a new notes mode is skipped here too.
 OWN_PARTS = ("/.seams-scan/",) + tuple(f"/{folder}/{prefix}" for folder, prefix, _ in check.NOTE_FILES.values())
-_CHECKER_HEAD = '"""Check a repo\'s seams registry (seams.json) against the repo.'
+CHECKER_HEAD = '"""Check a repo\'s seams registry (seams.json) against the repo.'
 
 
 def is_own(path, head=""):
     return (path in OWN_FILES or any(part in "/" + path for part in OWN_PARTS)
-            or (path.endswith(".py") and _CHECKER_HEAD in head[:300]))
+            or (path.endswith(".py") and CHECKER_HEAD in head[:300]))
 
 
 def is_minified(head):

@@ -26,8 +26,8 @@ already have its own `primitives.json`, such as a file of design tokens.
 An older checker never reads the new file, so adding it does not turn CI red.
 The notes are the exception: `seams notes` from 0.4.0 puts the primitive in the
 note of a linked seam, and an older copy then calls that note out of date. So
-replace the copy first, with `seams init --upgrade`. `seams notes` warns when
-the versions differ. A checker from 0.4.0 validates the file when it exists.
+replace the copy first, with `seams init --upgrade`. `seams notes` finds the
+copy and warns when the versions differ. A checker from 0.4.0 validates the file when it exists.
 The hooks, the notes, the lookups and the pull request comment name the
 primitive when they name a linked seam. Two files must stay in step. The check
 fails when a primitive names a seam that does not exist. The format follows the
