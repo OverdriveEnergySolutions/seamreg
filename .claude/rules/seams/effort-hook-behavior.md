@@ -1,6 +1,7 @@
 ---
 paths:
   - "src/seams/spend.py"
+  - "hooks/hooks.json"
   - "skills/seams-review/SKILL.md"
   - "docs/presets.md"
   - "docs/decisions/0003-two-presets.md"
@@ -12,6 +13,6 @@ The file you opened holds a copy of knowledge that other files must match. When 
 ```
 seam 'effort-hook-behavior' (risk medium): What the model and effort hook refuses
   must agree: The docs and the review skill say what the start hook really refuses, what it lets through, and what it does when CLAUDE_CODE_EFFORT_LEVEL is set.
-  copies: src/seams/spend.py, skills/seams-review/SKILL.md, docs/presets.md, docs/decisions/0003-two-presets.md
+  copies: src/seams/spend.py, hooks/hooks.json, skills/seams-review/SKILL.md, docs/presets.md, docs/decisions/0003-two-presets.md
   no full tie: nothing fails if these copies drift. Update every copy. A tie is welcome but never a reason to leave a copy stale.
 ```
