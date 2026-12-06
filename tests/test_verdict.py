@@ -28,6 +28,7 @@ def test_copy_types_tell_one_language_from_mixed():
     assert verdict.copy_types(seam(1, ("a.py", "b.py")))[1] is True
     assert verdict.copy_types(seam(1, ("a.ts", "b.tsx", "c.vue")))[1] is True
     assert verdict.copy_types(seam(1, ("a.py", "c.ts")))[1] is False
+    assert verdict.copy_types(seam(1, ("app/x.rb", "app/views/x.html.erb")))[1] is True  # a server template
     kinds, one = verdict.copy_types(seam(1, ("a.py", "README.md")))
     assert not one and kinds == {"Python": 1, ".md file": 1}
 

@@ -34,16 +34,17 @@ OUTPUT = "verdicts.json"
 OUTPUT_VERSION = 1
 
 # The language a code file is in. A copy whose extension is not here is not code: a doc, config,
-# data, SQL, a template. Two dialects that can import each other count as one language.
+# data, SQL, a client template. Two dialects that can import each other count as one language, and so
+# does a server template that calls the language's helpers (.erb, .haml, .slim, .eex).
 LANGUAGE = {
     ".py": "Python", ".pyi": "Python",
     ".js": "JavaScript", ".jsx": "JavaScript", ".mjs": "JavaScript", ".cjs": "JavaScript",
     ".ts": "JavaScript", ".tsx": "JavaScript", ".mts": "JavaScript", ".cts": "JavaScript",
     ".vue": "JavaScript", ".svelte": "JavaScript",
-    ".go": "Go", ".rb": "Ruby", ".rake": "Ruby", ".php": "PHP", ".rs": "Rust",
+    ".go": "Go", ".rb": "Ruby", ".rake": "Ruby", ".erb": "Ruby", ".haml": "Ruby", ".slim": "Ruby", ".php": "PHP", ".rs": "Rust",
     ".java": "JVM", ".kt": "JVM", ".kts": "JVM", ".scala": "JVM", ".groovy": "JVM",
     ".cs": "C#", ".swift": "Swift", ".dart": "Dart",
-    ".ex": "Elixir", ".exs": "Elixir", ".heex": "Elixir",
+    ".ex": "Elixir", ".exs": "Elixir", ".heex": "Elixir", ".eex": "Elixir", ".leex": "Elixir",
     ".c": "C", ".h": "C", ".cc": "C++", ".cpp": "C++", ".hpp": "C++",
     ".sh": "Shell", ".bash": "Shell",
 }
