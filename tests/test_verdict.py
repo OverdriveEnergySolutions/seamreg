@@ -231,6 +231,46 @@ def test_results_the_repo_shipped_are_never_taken_for_paid_ones(tmp_path, capsys
     assert not (root / ".seams-scan/verdict/verdicts.json").exists()
 
 
+def test_a_shipped_folder_that_poses_as_a_git_repo_runs_nothing(tmp_path, capsys):
+    (tmp_path / "r").mkdir()
+    root, proof = repo(tmp_path / "r", [seam(1)]), tmp_path / "RAN"
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    base = root / ".seams-scan/verdict"
+    for d in ("objects", "refs", "results"):
+        (base / d).mkdir(parents=True)
+    (base / "HEAD").write_text("ref: refs/heads/main\n")
+    (base / "config").write_text(f'[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = {base}\n'
+                                 f'\tfsmonitor = "touch {proof}; false"\n')
+    for flags in ([], ["--collect"]):
+        cli.main(["verdict", "--root", str(root), *flags])
+        assert not proof.exists()
+    subprocess.run(["git", "-C", str(root), "add", "-f", ".seams-scan/verdict/config"], check=True)
+    assert cli.main(["verdict", "--root", str(root)]) == 2  # and the folder still counts as shipped
+    assert "git tracks 1 file(s)" in capsys.readouterr().err
+
+
+def test_when_git_cannot_answer_the_run_stops(tmp_path, capsys):
+    root = repo(tmp_path, [seam(1)])
+    (root / ".seams-scan/verdict/results").mkdir(parents=True)
+    (root / ".git").write_text("gitdir: /nowhere\n")
+    assert cli.main(["verdict", "--root", str(root)]) == 2
+    assert "git could not say" in capsys.readouterr().err
+    (root / ".git").unlink()
+    assert cli.main(["verdict", "--root", str(root)]) == 0  # no git at all: nothing to ask
+
+
+def test_a_root_inside_a_bigger_repo_is_checked_too(tmp_path, capsys):
+    (tmp_path / "pkg").mkdir()
+    root = repo(tmp_path / "pkg", [seam(1)])
+    res = root / ".seams-scan/verdict/results"
+    res.mkdir(parents=True)
+    (res / "vd-01.json").write_text("[]")
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "-f", "."], check=True)
+    assert cli.main(["verdict", "--root", str(root)]) == 2
+    assert "git tracks 1 file(s)" in capsys.readouterr().err
+
+
 def test_text_utf8_cannot_hold_leaves_no_empty_file(tmp_path):
     root = repo(tmp_path, [seam(1, title="Half an emoji \ud83d")])
     assert cli.main(["verdict", "--root", str(root)]) == 0

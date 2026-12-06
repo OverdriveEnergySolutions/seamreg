@@ -96,15 +96,27 @@ ONE_LANGUAGE = {
 }
 
 
-def _refuse_tracked(base):
-    """Raise ValueError when git tracks a file in `base`: the repo shipped it, and it may pose as a result."""
+def _refuse_tracked(base, root):
+    """Raise ValueError when git tracks a file in `base`: the repo shipped it, and it may pose as a result.
+
+    git runs from the root, never from `base`. A repo can ship a folder that looks like a git repo of its
+    own, and git would then run the commands its config names. When git cannot answer, this stops too."""
     if not base.is_dir():
         return
+    top = next((d for d in (Path(root).resolve(), *Path(root).resolve().parents) if (d / ".git").exists()), None)
+    real = base.resolve()
+    if top is None or (real != top and top not in real.parents):
+        return  # no git here, or the folder is outside the repo, so the repo cannot have shipped it
     try:
-        run = subprocess.run(["git", "-C", str(base), "ls-files", "-z"], capture_output=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired):
-        return
-    tracked = [f for f in run.stdout.decode("utf-8", "replace").split("\0") if f] if run.returncode == 0 else []
+        run = subprocess.run(["git", "--literal-pathspecs", "-c", "safe.bareRepository=explicit", "-c", "core.fsmonitor=false",
+                              "-C", str(top), "ls-files", "-z", "--", real.relative_to(top).as_posix()],
+                             capture_output=True, timeout=60)
+        failed = run.stderr.decode("utf-8", "replace").strip()[:200] if run.returncode else None
+    except (OSError, subprocess.TimeoutExpired) as e:
+        failed = str(e)
+    if failed is not None:
+        raise ValueError(f"git could not say whether the repo shipped {base}: {failed or 'no message'}")
+    tracked = [f for f in run.stdout.decode("utf-8", "replace").split("\0") if f]
     if tracked:
         raise ValueError(f"git tracks {len(tracked)} file(s) in {base}, such as {tracked[0]}. seams never commits that "
                          "folder, so they may not be verdicts you paid for. Look at them, remove the folder, and run "
@@ -163,7 +175,7 @@ def write_packets(registry_path, root, out, batch=BATCH, ids=None):
             raise ValueError(f"no recorded seam has the id {', '.join(missing)}")
         data = {**data, "seams": [s for s in data["seams"] if s["id"] in set(ids)]}
     base = Path(out) / "verdict"
-    _refuse_tracked(base)
+    _refuse_tracked(base, root)
     (base / "packets").mkdir(parents=True, exist_ok=True)
     (base / "results").mkdir(exist_ok=True)
     # The packets hold this machine's paths, and only `seams scan` makes the whole folder ignore itself.
@@ -224,7 +236,7 @@ def collect(registry_path, root, out):
     base = Path(out) / "verdict"
     if not (base / "results").is_dir():
         raise ValueError(f"no {base / 'results'}. Run `seams verdict` first, or pass the --root and --out it ran with.")
-    _refuse_tracked(base)
+    _refuse_tracked(base, root)
     by_id = {s["id"]: s for s in data["seams"]}
     repo = check.Repo(root)
     lines, counts = [], collections.Counter()
