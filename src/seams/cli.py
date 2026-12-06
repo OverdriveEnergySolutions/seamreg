@@ -536,26 +536,47 @@ def link_problem(args):
     found = _repo_link(out, root)
     if found:
         return f"{found[0]} is a link"
-    unread = []
-    for folder, dirs, names in os.walk(out, onerror=unread.append):  # does not go into linked folders
+    for folder, dirs, names in os.walk(out):  # does not go into linked folders
         for name in sorted(dirs + names):
             if os.path.islink(os.path.join(folder, name)):
                 return f"{Path(folder) / name} is a link"
-    if unread and os.path.lexists(out):  # a folder it cannot list could hold a link
-        return f"{unread[0].filename} cannot be read, so seams cannot check it for links"
     return None
 
 
+def _same_folder(a, b):
+    """True when a and b are one folder. Compares the disk's own ids, so a disk that ignores case or
+    accents cannot make one folder look like two."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
 def out_problem(args):
-    """Why --out names a folder that is not seamreg's to write in, or None.
+    """(why, what to do) when the output folder is not seamreg's to write in, or None.
 
     seamreg writes a .gitignore of "*" in its output folder and clears folders there. In the repo itself,
-    or a folder above it, that would hide every file from git."""
-    if not getattr(args, "out", None):
+    or a folder above it, that would hide every file from git. In git's own folder, or in another repo,
+    it would change files that are not seamreg's. A folder seams cannot list could hold a link that the
+    link check never sees."""
+    if not hasattr(args, "out"):
         return None
-    out, root = Path(os.path.realpath(args.out)), Path(os.path.realpath(args.root))
-    if _within(root, out) or os.path.lexists(out / ".git"):
-        return f"{args.out} is the repo or a folder above it"
+    root = Path(os.path.realpath(args.root))
+    out = Path(os.path.realpath(args.out)) if args.out else root / ".seams-scan"
+    own = "Pass a folder of its own with --out, or leave --out off."
+    if args.out:
+        if any(_same_folder(out, d) for d in (root, *root.parents)):
+            return f"{args.out} is the repo or a folder above it", own
+        if ".git" in (part.casefold() for part in out.parts):
+            return f"{args.out} is in git's own folder", own
+        if os.path.lexists(out / ".git"):
+            return f"{args.out} holds a .git folder, so it is a repo of its own", own
+    unread = []
+    for _ in os.walk(out, onerror=lambda e: isinstance(e, PermissionError) and unread.append(e)):
+        pass
+    if unread:
+        return (f"{unread[0].filename} cannot be read, so seams cannot check it for links",
+                "Make it readable, or pass another folder with --out.")
     return None
 
 
@@ -1093,14 +1114,14 @@ def main(argv=None):
     args = build_parser().parse_args(argv)
     problem = out_problem(args)
     if problem:
-        print(f"seams: {problem}. seams writes a .gitignore and clears folders in its output folder, so it "
-              "stopped before it changed anything. Pass a folder of its own with --out, or leave --out off.",
-              file=sys.stderr)
+        why, todo = problem
+        print(f"seams: {why}. seams writes a .gitignore and clears folders in its output folder, so it "
+              f"stopped before it changed anything. {todo}", file=sys.stderr)
         return 2
     problem = link_problem(args)
     if problem:
         print(f"seams: {problem}. `seams {args.command}` can write there, so it stopped before it changed anything. "
-              "Check that path. Then remove the link, or name the real file or folder.", file=sys.stderr)
+              "Check where the link points. Then remove it, or name the real file or folder.", file=sys.stderr)
         return 2
     return args.func(args)
 
