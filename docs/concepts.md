@@ -79,6 +79,12 @@ For each seam, pick the cheapest rung that holds:
 | Tie | A test fails when the copies differ | The copies must stay separate |
 | Single source | One shared module that every side imports | You can afford the refactor |
 
+`seams verdict` gives advice on the last rung. For each seam it says **guard** (the copies must stay apart: a
+server and a client that ship separately, a doc, a file that must stand alone) or **collapse** (one place
+could hold the knowledge). A collapse is by **import** when every copy is code in one language, or by
+**generate** when one source file and a build step write the other copies. Deliberate differences stay a
+note on the seam, not a verdict.
+
 ## Keeping copies in step
 
 ### Checker (`scripts/seams_check.py`)
@@ -167,6 +173,7 @@ One round of agents over the repo. Each pass adds to the registry:
 | Drift check | `seams verify` | One small agent per seam checks whether its copies agree today. |
 | Risk re-rating | `seams rerate` | A stronger model sets each seam's risk again, after a review run on a cheaper one. |
 | Tie | `seams tie <id>` | One agent writes a test that fails when a seam's copies disagree. |
+| Verdict | `seams verdict` | An agent says for each seam whether its copies must stay apart (guard) or could live in one place (collapse), and for a collapse names the target, the files and how easy it is to undo. Advice only: it changes no code and not the registry. |
 
 `seams next` ranks the passes worth running next. [passes.md](passes.md) lists what each cost.
 

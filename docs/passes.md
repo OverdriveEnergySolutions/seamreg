@@ -17,6 +17,7 @@ To choose what a run spends, start at [presets.md](presets.md): the two presets,
 | Drift check | `seams verify` | One small agent per seam checks whether its copies agree today. |
 | Risk re-rating | `seams rerate` | A stronger model sets each seam's risk again, 30 seams per agent. |
 | Tie | `seams tie <id>` | One agent writes a test that fails when a seam's copies disagree, and proves it. |
+| Verdict | `seams verdict` | Advice for each seam: guard its copies, or collapse them into one place. 15 seams per agent. Changes nothing. |
 
 The focused kinds are `twins` (two implementations of one behavior), `siblings` (classes that share a base carry its fields into every layer), `packaging` (build files against manifests and the files the app reads) and `open` (guesses at new kinds of seam, each tested with a script). `seams next` offers a kind only when the scan found leads for it.
 
@@ -96,3 +97,4 @@ Also watch the account's rate limits. Five max-effort sessions ran side by side 
 - The `siblings` pass on any repo but netbox.
 - A focused pass split into packets that run side by side.
 - Lead checks on a repo the lead kinds were not tuned on.
+- The verdict pass, at any model or effort. It is new, and not part of either preset.
