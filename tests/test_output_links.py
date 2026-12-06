@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 import json
 import os
 
@@ -319,7 +320,43 @@ def test_a_folder_that_holds_a_git_folder_is_not_an_output_folder(repo, tmp_path
     root, _ = repo
     (tmp_path / "other/.git").mkdir(parents=True)
     assert cli.main(["scan", "--root", str(root), "--out", str(tmp_path / "other")]) == 2
+    assert "holds a .git folder, so it is a repo of its own" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("out", [".git", ".git/x", ".GIT/x"])
+def test_out_may_not_be_in_gits_own_folder(repo, monkeypatch, capsys, out):
+    root, _ = repo
+    (root / ".git").mkdir()
+    (root / ".GIT").mkdir()
+    monkeypatch.chdir(root)
+    assert cli.main(["scan", "--out", out]) == 2
+    assert "in git's own folder" in capsys.readouterr().err
+    assert not (root / ".git/.gitignore").exists() and not (root / ".git/x").exists()
+
+
+def test_the_repo_named_another_way_is_still_the_repo(repo, monkeypatch, capsys):
+    """A disk that ignores case gives one folder two names. samefile sees through that; a bind of the
+    same folder at a second path stands in for it here."""
+    root, _ = repo
+    real_samefile = os.path.samefile
+    other = root.parent / "REPO"
+    other.mkdir()
+    monkeypatch.setattr(os.path, "samefile", lambda a, b: real_samefile(root if Path(a) == other else a, b))
+    assert cli.main(["scan", "--root", str(root), "--out", str(other)]) == 2
     assert "the repo or a folder above it" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("kind", ["file", "dangling link"])
+def test_an_out_that_is_not_a_folder_is_not_called_unreadable(repo, tmp_path, capsys, kind):
+    root, _ = repo
+    out = tmp_path / "results"
+    if kind == "file":
+        out.write_text("x\n")
+    else:
+        out.symlink_to(tmp_path / "gone")
+    with pytest.raises(Exception):  # scan cannot make its folder; that is scan's own error
+        cli.main(["scan", "--root", str(root), "--out", str(out)])
+    assert "cannot be read" not in capsys.readouterr().err
 
 
 def test_a_link_with_a_common_folder_name_still_counts(repo, capsys):
@@ -339,7 +376,8 @@ def test_a_folder_seams_cannot_list_stops_the_command(repo, capsys):
     locked.chmod(0o300)  # it can be entered but not listed
     try:
         assert cli.main(["split", "--root", str(root)]) == 2
-        assert "cannot be read" in capsys.readouterr().err
+        err = capsys.readouterr().err
+        assert "cannot be read" in err and "Make it readable" in err and "remove" not in err
     finally:
         locked.chmod(0o700)
 
