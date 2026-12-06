@@ -11,5 +11,6 @@ The file you opened holds a copy of knowledge that other files must match. When 
 seam 'registry-schema' (risk high): Registry schema: checker spec and published file
   must agree: The published JSON Schema is the exact output of the checker's SCHEMA.
   copies: src/seams/check.py, schema/seams.schema.json
+  primitive: The checker (src/seams/check.py) is the one place meant to hold this. Use it: from seams import check. Never import the seams package from check.py (record 0001). The copies listed may not be all of them: search for other code that repeats this knowledge, and point it at the primitive too.
   tie: tests/test_own_seams.py (test_committed_schema_matches_generated), covers all
 ```

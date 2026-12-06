@@ -45,6 +45,16 @@ After you edit `seams.json`, run the plain check, and `seams notes` if the regis
 
 The CI step for pull requests only warns at first. It posts one comment on the pull request, and edits it on each push. Add `--fail-untied` when most seams have a full tie. Until then it fails most pull requests that touch a seam.
 
+## Primitives
+
+A **primitive** is a module, component or data definition that other code imports. A repo can map its primitives in `primitives.json`, beside `seams.json`. Each one has an `id`, a `name`, a `summary`, its `code` (files, folders or globs), and can give `use` (how to use it), `docs`, and the `seams` whose knowledge it holds.
+
+- **Before you build,** read `primitives.json` if it exists. Extend a primitive instead of writing another copy of what it holds.
+- **When an answer names a primitive for a seam,** use it. The copies listed may not be all of them, so still search for others.
+- **When you add a primitive,** add it to `primitives.json` in the same change. The plain check fails when a primitive names a path that matches nothing or a seam that does not exist. Run `seams notes` after you change it if the registry has a `"notes"` setting: the notes name the primitive.
+
+`seams verdict` says for each seam whether its copies must stay apart (guard) or could live in one place (collapse). A collapse names the primitive that would hold the knowledge.
+
 ## Rules for entries
 
 - **One seam per piece of knowledge, not per file pair.** Group every copy of the same knowledge into one entry.

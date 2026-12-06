@@ -2,11 +2,13 @@
 
 `seams.json` lists knowledge this repo keeps in more than one file: lists, maps, rules, payload shapes, copied helpers. A change to one copy alone breaks something, often with no error.
 
+If the repo has `primitives.json`, read it before you build. It names the modules other code should reuse. Extend one of them instead of writing a new copy of what it holds.
+
 When you plan a change:
 
 1. If you do not know the files yet, run `python3 scripts/seams_check.py --about "<topic>"`.
 2. When you know the files you expect to touch, run `python3 scripts/seams_check.py --changed <files>`.
-3. Put every copy it names into the plan, or say in the plan why that copy must differ.
+3. Put every copy it names into the plan, or say in the plan why that copy must differ. When it names a primitive for a seam, use that primitive, and still search for other copies: the list may not hold them all.
 
 Before you finish a change, run `python3 scripts/seams_check.py --staged`, or `--diff <base branch>` on a branch.
 

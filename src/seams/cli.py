@@ -158,7 +158,8 @@ def cmd_notes(args):
 
 
 def cmd_schema(args):
-    schema = checker.SETTINGS_SCHEMA if args.settings else checker.SCHEMA
+    schema = (checker.SETTINGS_SCHEMA if args.settings else
+              checker.PRIMITIVES_SCHEMA if args.primitives else checker.SCHEMA)
     text = json.dumps(schema, indent=2) + "\n"
     if args.write:
         Path(args.write).write_text(text, encoding="utf-8")
@@ -900,6 +901,8 @@ def build_parser():
     p = sub.add_parser("schema", help="print the registry JSON Schema")
     p.add_argument("--settings", action="store_true",
                    help="print the schema of seams.settings.json, the saved preset, instead")
+    p.add_argument("--primitives", action="store_true",
+                   help="print the schema of primitives.json, the map of the repo's primitives, instead")
     p.add_argument("--write", metavar="PATH", help="write it to PATH instead")
     p.set_defaults(func=cmd_schema)
     return ap
