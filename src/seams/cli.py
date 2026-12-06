@@ -425,11 +425,63 @@ def _out(args):
     return Path(args.out) if args.out else Path(args.root) / ".seams-scan"
 
 
-def _leads_outside(root, path):
-    """True when writing `path` would land outside `root`, through a link at any level."""
-    real = Path(root).resolve()
-    full = Path(path).resolve()
-    return full != real and real not in full.parents
+# The files in the repo, outside the output folder, that each command can write. A command that is not here
+# is held to both, and a test fails until it is listed.
+WRITES = {
+    "init": (checker.REGISTRY,), "baseline": ("seams.baseline.json",),
+    "merge": (checker.REGISTRY, "seams.baseline.json"), "apply": (checker.REGISTRY, "seams.baseline.json"),
+    "verify": (checker.REGISTRY,), "rerate": (checker.REGISTRY,), "tie": (checker.REGISTRY,),
+    "scan": (), "split": (), "verdict": (), "report-miss": (), "looked-at": (), "presets": (), "run": (), "spend": (), "next": (),
+    "triage": (),
+}
+
+
+def _repo_top(root):
+    """The real path of the git work tree that holds `root`, or of `root` when there is none."""
+    real = Path(os.path.realpath(root))
+    return next((d for d in (real, *real.parents) if os.path.lexists(d / ".git")), real)
+
+
+def _within(path, folder):
+    return path == folder or folder in path.parents
+
+
+def _repo_link(path, top):
+    """The first link inside the repo that opening `path` goes through, or None. The repo can ship such a
+    link. A link outside the repo is the user's own. Follows one step at a time, the way the system does."""
+    full = Path(os.path.join(os.getcwd(), path))
+    here, todo, hops = Path(full.anchor), list(reversed(full.parts[1:])), 0
+    while todo:
+        part = todo.pop()
+        if part == "..":
+            here = here.parent
+            continue
+        step = here / part
+        if not os.path.islink(step):
+            here = step
+            continue
+        hops += 1
+        if _within(here, top) or hops > 40:  # 40: a loop
+            return step
+        target = Path(os.readlink(step))
+        if target.is_absolute():
+            here = Path(target.anchor)
+        todo += reversed(target.parts[1:] if target.is_absolute() else target.parts)
+    return None
+
+
+def _file_problem(path, root, top):
+    """Why writing the file `path` could land outside the repo through a link the repo holds, or None."""
+    link = _repo_link(path, top)
+    if not link:
+        return None
+    real = Path(os.path.realpath(path))
+    if os.path.islink(real):
+        return f"{path} goes through {link}, a link that leads nowhere"
+    # A package in a bigger repo can share the registry at the top, so a file of the same name there is fine.
+    if _within(real, Path(os.path.realpath(root))) or (_within(real, top) and real.name == Path(path).name):
+        return None
+    return f"{path} leads outside the repo through the link {link}"
 
 
 def link_problem(args):
@@ -437,28 +489,35 @@ def link_problem(args):
 
     A repo can commit its own .seams-scan, with links in it that point anywhere. Every command that
     takes --out writes there, and several first delete what an earlier run left. seamreg never makes a
-    link in that folder, so any link there stops the command. The files seamreg keeps in the repo
-    itself may be links, but only to a place inside the repo. A path the user typed is the user's choice."""
+    link in that folder, so any link in it, or inside the repo on the way to it, stops the command. The
+    files seamreg writes in the repo itself may be links, but only to a place inside the repo. A link
+    outside the repo is the user's own, and stays the user's choice."""
     has_out = hasattr(args, "out")
-    root = Path(getattr(args, "root", "."))
-    targets = []
+    if not has_out and args.func is not cmd_init:
+        return None
+    root = Path(args.root)
+    real_root, top = Path(os.path.realpath(root)), _repo_top(root)
+    files = []
     if args.func is cmd_init:
-        targets.append(root / args.checker)
-    if has_out or args.func is cmd_init:
-        if not getattr(args, "registry", None):
-            targets.append(root / checker.REGISTRY)
-        from seams.scan import BASELINE
-        targets.append(root / BASELINE)
-    for t in targets:
-        if _leads_outside(root, t):
-            return f"{t} leads outside the repo through a link"
+        files.append(real_root / args.checker)
+    for name in WRITES.get(args.command, (checker.REGISTRY, "seams.baseline.json")):
+        path = real_root / name
+        if name == checker.REGISTRY and getattr(args, "registry", None):
+            path = Path(args.registry)
+        if args.func is not cmd_init or not path.exists():  # init keeps a registry that exists
+            files.append(path)
+    for path in files:
+        problem = _file_problem(path, root, top)
+        if problem:
+            return problem
     if not has_out:
         return None
-    out = _out(args)
-    if out.is_symlink():
-        return f"{out} is a link"
-    for folder, dirs, files in os.walk(out):  # does not go into linked folders
-        for name in sorted(dirs + files):
+    out = Path(args.out) if args.out else real_root / ".seams-scan"
+    link = _repo_link(out, top)
+    if link:
+        return f"{link} is a link"
+    for folder, dirs, names in os.walk(out):  # does not go into linked folders
+        for name in sorted(dirs + names):
             if os.path.islink(os.path.join(folder, name)):
                 return f"{Path(folder) / name} is a link"
     return None
@@ -998,8 +1057,8 @@ def main(argv=None):
     args = build_parser().parse_args(argv)
     problem = link_problem(args)
     if problem:
-        print(f"seams: {problem}. seams writes and deletes files there, so it stopped before it changed anything. "
-              "Check where the link points, remove it, and run the command again.", file=sys.stderr)
+        print(f"seams: {problem}. `seams {args.command}` can write there, so it stopped before it changed anything. "
+              "Check where the link points. Then remove it, or name the real file or folder.", file=sys.stderr)
         return 2
     return args.func(args)
 

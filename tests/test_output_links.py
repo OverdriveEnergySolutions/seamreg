@@ -44,6 +44,12 @@ def test_the_list_holds_every_command_that_takes_out():
     sub = next(a for a in cli.build_parser()._actions if isinstance(a, argparse._SubParsersAction))
     takes_out = {name for name, p in sub.choices.items() if any("--out" in a.option_strings for a in p._actions)}
     assert takes_out == set(COMMANDS)
+    assert set(cli.WRITES) == takes_out | {"init"}
+
+
+def test_the_files_each_command_writes_use_the_real_baseline_name():
+    from seams.scan import BASELINE
+    assert {f for files in cli.WRITES.values() for f in files} == {"seams.json", BASELINE}
 
 
 @pytest.mark.parametrize("command", sorted(COMMANDS))
@@ -69,14 +75,20 @@ def test_a_dangling_link_and_a_chosen_out_folder_count_too(repo, tmp_path):
     assert not (outside / "new.md").exists()
 
 
+@pytest.mark.parametrize("command", sorted(COMMANDS))
 @pytest.mark.parametrize("name", ["seams.json", "seams.baseline.json"])
-def test_a_repo_file_that_leads_outside_stops_the_command(repo, capsys, name):
+def test_a_repo_file_that_leads_outside_stops_only_the_commands_that_write_it(repo, capsys, command, name):
     root, outside = repo
-    (root / name).unlink() if (root / name).exists() else None
-    (root / name).symlink_to(outside / "new.json")
-    assert cli.main(["scan", "--root", str(root)]) == 2
-    assert "leads outside the repo" in capsys.readouterr().err
-    assert not (outside / "new.json").exists()
+    if (root / name).exists():
+        (root / name).unlink()
+    (outside / "shared.json").write_text(json.dumps({"schema_version": 1, "seams": [SEAM]}))
+    (root / name).symlink_to(outside / "shared.json")
+    before = contents(outside)
+    code = cli.main([command, *COMMANDS[command], "--root", str(root)])
+    refused = "leads outside the repo" in capsys.readouterr().err
+    assert refused == (name in cli.WRITES[command])
+    assert code == 2 or not refused
+    assert contents(outside) == before
 
 
 def test_init_writes_neither_file_outside(repo):
@@ -122,3 +134,87 @@ def test_a_command_that_only_reads_accepts_a_registry_kept_elsewhere(repo):
     (root / "seams.json").rename(outside / "seams.json")
     (root / "seams.json").symlink_to(outside / "seams.json")
     assert cli.main(["check", "--root", str(root)]) == 0
+
+
+@pytest.mark.parametrize("out", [".seams-scan/sub", ".seams-scan/../x", "nested/deep/sub"])
+def test_a_link_above_the_output_folder_counts(repo, monkeypatch, out):
+    root, outside = repo
+    (outside / "sub/packets").mkdir(parents=True)
+    (outside / "sub/leads.md").write_text("keep\n")
+    (root / ".seams-scan").symlink_to(outside / "sub" if ".." in out else outside)
+    (root / "nested").mkdir()
+    (root / "nested/deep").symlink_to(outside)
+    monkeypatch.chdir(root)
+    for typed in (out, str(root) + "/" + out):
+        assert cli.main(["scan", "--out", typed]) == 2
+    assert (outside / "sub/leads.md").read_text() == "keep\n"
+    assert not (outside / "sub/leads.json").exists() and not (outside / "x").exists()
+
+
+def test_the_users_own_link_outside_the_repo_is_fine_unless_it_leads_to_the_repos_link(repo, tmp_path):
+    root, outside = repo
+    (tmp_path / "disk").mkdir()
+    (tmp_path / "scans").symlink_to("disk")
+    assert cli.main(["scan", "--root", str(root), "--out", str(tmp_path / "scans")]) == 0
+    assert (tmp_path / "disk/leads.json").is_file()
+    (root / "planted").symlink_to(outside)
+    (tmp_path / "scans").unlink()
+    (tmp_path / "scans").symlink_to(root / "planted")
+    before = contents(outside)
+    assert cli.main(["scan", "--root", str(root), "--out", str(tmp_path / "scans")]) == 2
+    assert contents(outside) == before
+
+
+def test_a_package_may_share_the_registry_at_the_top_of_its_repo(repo, capsys):
+    root, outside = repo
+    (root / "pkg").mkdir()
+    for f in ("a.py", "b.py"):
+        (root / "pkg" / f).write_text("x\n")
+    (root / "pkg/seams.json").symlink_to("../seams.json")
+    (root / ".git").mkdir()
+    for command in ("scan", "rerate", "verify"):
+        assert cli.main([command, "--root", str(root / "pkg")]) == 0, capsys.readouterr().err
+    # Only a file of the same name: another file in the repo is not a registry to overwrite.
+    (root / "pkg/seams.json").unlink()
+    (root / "other.json").write_text((root / "seams.json").read_text())
+    (root / "pkg/seams.json").symlink_to("../other.json")
+    assert cli.main(["rerate", "--root", str(root / "pkg")]) == 2
+    assert "leads outside the repo" in capsys.readouterr().err
+
+
+def test_a_registry_the_user_names_by_a_link_the_repo_ships_is_refused(repo):
+    root, outside = repo
+    (outside / "shared.json").write_text((root / "seams.json").read_text())
+    (root / "other.json").symlink_to(outside / "shared.json")
+    assert cli.main(["rerate", "--root", str(root), "--registry", str(root / "other.json")]) == 2
+
+
+def test_a_link_loop_is_a_message_not_a_crash(repo, capsys):
+    root, _ = repo
+    (root / "seams.json").unlink()
+    (root / "seams.json").symlink_to("seams.json")
+    for command in ("rerate", "apply", "init"):
+        assert cli.main([command, "--root", str(root)]) == 2
+        assert "leads nowhere" in capsys.readouterr().err
+    assert cli.main(["scan", "--root", str(root)]) == 0
+    (root / ".seams-scan/x").symlink_to("x")
+    assert cli.main(["scan", "--root", str(root)]) == 2
+
+
+def test_a_bad_checker_path_is_not_blamed_on_a_link(repo, capsys):
+    root, _ = repo
+    for path, said in (("../x.py", "leaves the repo"), ("/tmp/zzz.py", "is absolute")):
+        assert cli.main(["init", "--root", str(root), "--checker", path]) == 2
+        err = capsys.readouterr().err
+        assert said in err and "link" not in err
+
+
+def test_init_ignores_the_files_it_does_not_write(repo):
+    root, outside = repo
+    (root / "seams.baseline.json").symlink_to(outside / "data.json")
+    (outside / "shared.json").write_text((root / "seams.json").read_text())
+    (root / "seams.json").unlink()
+    (root / "seams.json").symlink_to(outside / "shared.json")
+    before = contents(outside)
+    assert cli.main(["init", "--root", str(root)]) == 0
+    assert contents(outside) == before
