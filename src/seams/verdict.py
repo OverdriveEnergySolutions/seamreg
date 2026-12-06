@@ -28,6 +28,7 @@ import json
 import os
 import re
 import subprocess
+import unicodedata
 from pathlib import Path, PurePosixPath
 
 from seams import check
@@ -115,13 +116,14 @@ def _refuse_tracked(base, root):
         failed = str(e)
     if failed is not None:
         raise ValueError(f"git could not say whether the repo shipped {base}: {failed or 'no message'}")
-    # Compared here, not by git: on a disk that ignores case, .Seams-Scan is the same folder. A submodule
-    # is one entry, so an entry above the folder counts as well.
-    here = real.relative_to(top).as_posix().casefold() + "/"
-    tracked = [f for f in run.stdout.decode("utf-8", "replace").split("\0")
-               if f and (f.casefold().startswith(here) or here.startswith(f.casefold() + "/"))]
+    # Compared here, not by git: on some disks .Seams-Scan is the same folder, and so is an accented name
+    # written another way. A submodule is one entry, so an entry above the folder counts as well.
+    def same(path):
+        return unicodedata.normalize("NFC", path.casefold()) + "/"
+    here = same(real.relative_to(top).as_posix())
+    tracked = [f for f in os.fsdecode(run.stdout).split("\0") if f and (same(f).startswith(here) or here.startswith(same(f)))]
     if tracked:
-        raise ValueError(f"git tracks {len(tracked)} file(s) in {base}, such as {tracked[0]}. seams never commits that "
+        raise ValueError(f"git tracks {len(tracked)} file(s) in {base}, such as {ascii(tracked[0])}. seams never commits that "
                          "folder, so they may not be verdicts you paid for. Look at them, remove the folder, and run "
                          "`seams verdict` again")
 

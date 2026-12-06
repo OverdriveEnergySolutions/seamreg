@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+
+import pytest
 
 from seams import check, cli, verdict
 
@@ -271,6 +274,27 @@ def test_shipped_results_count_in_a_submodule_and_in_another_case(tmp_path, caps
         for flags in ([], ["--collect"]):
             assert cli.main(["verdict", "--root", str(root), *flags]) == 2, name
             assert "git tracks 1 file(s)" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("on_disk, in_index", [
+    (b"caf\xe9", b"caf\xe9"),  # not UTF-8
+    ("caf\u00e9".encode(), "cafe\u0301".encode()),  # one accented letter, written two ways: one folder on a Mac
+])
+def test_shipped_results_count_under_any_folder_name(tmp_path, on_disk, in_index):
+    try:
+        root = tmp_path / os.fsdecode(on_disk)
+        root.mkdir()
+    except OSError:
+        pytest.skip("this disk cannot hold the name")
+    repo(root, [seam(1)])
+    (root / ".seams-scan/verdict/results").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    blob = subprocess.run(["git", "-C", str(tmp_path), "hash-object", "-w", "--stdin"], input=b"[]", capture_output=True,
+                          check=True).stdout.strip()
+    subprocess.run(["git", "-C", str(tmp_path), "-c", "core.precomposeunicode=false", "update-index", "--add", "--cacheinfo",
+                    b"100644," + blob + b"," + in_index + b"/.seams-scan/verdict/results/vd-01.json"], check=True)
+    with pytest.raises(ValueError, match="git tracks 1 file"):
+        verdict.write_packets(root / "seams.json", root, root / ".seams-scan")
 
 
 def test_when_git_cannot_answer_the_run_stops(tmp_path, capsys):
