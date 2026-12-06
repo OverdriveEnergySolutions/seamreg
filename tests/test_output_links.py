@@ -316,32 +316,72 @@ def test_out_may_not_be_the_repo_or_a_folder_above_it(repo, monkeypatch, capsys,
     assert (sorted(p.name for p in root.iterdir()), (root / ".gitignore").read_text()) == before
 
 
-def test_a_folder_that_holds_a_git_folder_is_not_an_output_folder(repo, tmp_path, capsys):
-    root, _ = repo
-    (tmp_path / "other/.git").mkdir(parents=True)
-    assert cli.main(["scan", "--root", str(root), "--out", str(tmp_path / "other")]) == 2
-    assert "holds a .git folder, so it is a repo of its own" in capsys.readouterr().err
-
-
-@pytest.mark.parametrize("out", [".git", ".git/x", ".GIT/x"])
-def test_out_may_not_be_in_gits_own_folder(repo, monkeypatch, capsys, out):
+@pytest.mark.parametrize("where", ["docs", "other/notes", "other", ".git"])
+def test_a_typed_out_that_holds_files_seams_did_not_make_is_refused(repo, monkeypatch, capsys, where):
     root, _ = repo
     (root / ".git").mkdir()
-    (root / ".GIT").mkdir()
+    (root / ".git/HEAD").write_text("ref: refs/heads/main\n")
+    (root / "docs").mkdir()
+    (root / "docs/.gitignore").write_text("build/\n")
+    (root / "other/notes").mkdir(parents=True)  # a folder in another repo
+    (root / "other/.git").mkdir()
+    (root / "other/notes/n.md").write_text("mine\n")
+    (root / "other/notes/packets").mkdir()
+    (root / "other/notes/packets/p.md").write_text("mine\n")
     monkeypatch.chdir(root)
-    assert cli.main(["scan", "--out", out]) == 2
-    assert "in git's own folder" in capsys.readouterr().err
-    assert not (root / ".git/.gitignore").exists() and not (root / ".git/x").exists()
+    before = {p: p.read_text() for p in root.rglob("*") if p.is_file()}
+    for command in ("scan", "split"):
+        assert cli.main([command, "--out", where]) == 2
+        assert "holds files that seams did not make" in capsys.readouterr().err
+    assert {p: p.read_text() for p in root.rglob("*") if p.is_file()} == before
+
+
+def test_a_new_or_empty_folder_becomes_seams_own(repo, tmp_path, capsys):
+    root, _ = repo
+    for out in (tmp_path / "new/deep", tmp_path / "empty"):
+        if out.name == "empty":
+            out.mkdir()
+        assert cli.main(["looked-at", ".", "--root", str(root), "--out", str(out)]) == 0
+        assert (out / ".gitignore").read_text() == "*\n"
+        assert cli.main(["scan", "--root", str(root), "--out", str(out)]) == 0, capsys.readouterr().err
+        assert cli.main(["scan", "--root", str(root), "--out", str(out)]) == 0
+    cli.main(["presets", "--root", str(root), "--out", str(tmp_path / "unmade")])  # it needs a scan first
+    assert not (tmp_path / "unmade").exists()
+
+
+def test_a_mark_that_is_a_link_does_not_count(repo, tmp_path):
+    root, _ = repo
+    (tmp_path / "mark").write_text("*\n")
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out/.gitignore").symlink_to(tmp_path / "mark")
+    assert cli.main(["scan", "--root", str(root), "--out", str(tmp_path / "out")]) == 2
+    assert (tmp_path / "mark").read_text() == "*\n"
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs a folder this user cannot list")
+def test_a_typed_out_seams_cannot_list_is_named_as_such(repo, tmp_path, capsys):
+    root, _ = repo
+    out = tmp_path / "locked"
+    out.mkdir()
+    out.chmod(0o300)
+    try:
+        assert cli.main(["scan", "--root", str(root), "--out", str(out)]) == 2
+        err = capsys.readouterr().err
+        assert "cannot be listed" in err and "did not make" not in err
+    finally:
+        out.chmod(0o700)
 
 
 def test_the_repo_named_another_way_is_still_the_repo(repo, monkeypatch, capsys):
-    """A disk that ignores case gives one folder two names. samefile sees through that; a bind of the
-    same folder at a second path stands in for it here."""
+    """A disk that ignores case gives one folder two names. samefile sees through that. Here a second
+    folder stands in for the other name."""
     root, _ = repo
     real_samefile = os.path.samefile
     other = root.parent / "REPO"
     other.mkdir()
-    monkeypatch.setattr(os.path, "samefile", lambda a, b: real_samefile(root if Path(a) == other else a, b))
+    def samefile(a, b):
+        return real_samefile(root if os.path.realpath(a) == os.path.realpath(other) else a, b)
+    monkeypatch.setattr(os.path, "samefile", samefile)
     assert cli.main(["scan", "--root", str(root), "--out", str(other)]) == 2
     assert "the repo or a folder above it" in capsys.readouterr().err
 
@@ -354,9 +394,8 @@ def test_an_out_that_is_not_a_folder_is_not_called_unreadable(repo, tmp_path, ca
         out.write_text("x\n")
     else:
         out.symlink_to(tmp_path / "gone")
-    with pytest.raises(Exception):  # scan cannot make its folder; that is scan's own error
-        cli.main(["scan", "--root", str(root), "--out", str(out)])
-    assert "cannot be read" not in capsys.readouterr().err
+    args = cli.build_parser().parse_args(["scan", "--root", str(root), "--out", str(out)])
+    assert cli.out_problem(args) is None and cli.unread_problem(args) is None
 
 
 def test_a_link_with_a_common_folder_name_still_counts(repo, capsys):
@@ -377,9 +416,24 @@ def test_a_folder_seams_cannot_list_stops_the_command(repo, capsys):
     try:
         assert cli.main(["split", "--root", str(root)]) == 2
         err = capsys.readouterr().err
-        assert "cannot be read" in err and "Make it readable" in err and "remove" not in err
+        assert "cannot be listed" in err and "Make it readable" in err and "remove" not in err
     finally:
         locked.chmod(0o700)
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs a folder this user cannot list")
+def test_a_shipped_link_is_named_before_any_walk_through_it(repo, tmp_path, capsys):
+    root, _ = repo
+    big = tmp_path / "big"
+    (big / "locked").mkdir(parents=True)
+    (big / "locked").chmod(0o300)
+    (root / ".seams-scan").symlink_to(big)
+    try:
+        assert cli.main(["scan", "--root", str(root)]) == 2
+        err = capsys.readouterr().err
+        assert ".seams-scan is a link" in err and "cannot be listed" not in err
+    finally:
+        (big / "locked").chmod(0o700)
 
 
 def test_a_git_folder_the_download_shipped_cannot_vouch_for_a_link(repo):
