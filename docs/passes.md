@@ -12,7 +12,7 @@ To choose what a run spends, start at [presets.md](presets.md): the two presets,
 |---|---|---|
 | First review | `seams split` | One reviewer per packet sweeps the whole repo with the scan's leads as hints. |
 | Gap pass | `seams split --gap` | The same sweep, told which seams the registry already has, hunting for the rest. |
-| Lead check | `seams split --lead-check` | A cheap agent judges every strong lead no recorded seam covers, 25 leads per agent. |
+| Lead check | `seams split --lead-check` | A cheap agent judges every strong lead no recorded seam covers, 25 leads per agent. It takes only the 40 strongest co-change leads. |
 | Focused pass | `seams split --focus <kind>` | One reviewer hunts one kind of seam across the whole repo. |
 | Drift check | `seams verify` | One small agent per seam checks whether its copies agree today. |
 | Risk re-rating | `seams rerate` | A stronger model sets each seam's risk again, 30 seams per agent. |

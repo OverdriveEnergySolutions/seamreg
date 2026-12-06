@@ -1,4 +1,7 @@
-"""The same list of names written out in two files: statuses, types, permissions, columns."""
+"""The same list of names written out in two files: statuses, types, permissions, columns.
+
+A list is four or more quoted names in brackets, or a Ruby word array (%w[...], %i[...]).
+"""
 from __future__ import annotations
 
 import collections
@@ -15,6 +18,15 @@ _STR = r"""['"`]((?:\.{1,2}/)?[A-Za-z_][\w.\-/:]{1,60})['"`]"""
 _LIST = re.compile(r"[\[\(\{]\s*((?:" + _STR + r"""\s*(?::[^,\]\)\}]{0,80})?,\s*(?:(?:#|//)[^\n]*\n\s*)?){3,}"""
                    + _STR + r"\s*(?::[^,\]\)\}]{0,80})?,?)\s*[\]\)\}]", re.S)
 _ITEM = re.compile(_STR)
+# Ruby word and symbol arrays: %w[a b c], %i(a b c), %W{a b c}. The items are bare words.
+_RUBY_EXT = (".rb", ".erb")
+_WORDS = re.compile(r"%[wWiI](?:\[([^\]]*)\]|\(([^)]*)\)|\{([^}]*)\}|<([^>]*)>)")
+_WORD = re.compile(r"[A-Za-z_][\w.\-/:]{1,60}")
+# Rails' own action names. `before_action :x, only: %i[show edit update destroy]` sits in every scaffolded
+# controller, so a word array of only these, or one after only: or except:, is framework boilerplate.
+# Each pair of such controllers would be a list lead: 20 controllers made 190.
+_ACTIONS = frozenset({"index", "show", "new", "create", "edit", "update", "destroy"})
+_ACTION_FILTER = re.compile(r"\b(?:only|except)\s*:\s*$|:(?:only|except)\s*=>\s*$")
 _TICK = re.compile(r"`([A-Za-z_][\w.\-/:]{1,60})`")
 _DOC_TICK = re.compile(r"`/?([A-Za-z_][\w.\-]{1,60})/?`")  # `/tdd` (a command) and `engineering/` (a folder)
 
@@ -58,6 +70,21 @@ def _doc_sets(text, inv, path):
     return out
 
 
+def code_lists(path, text):
+    """[(offset, items)] for each list of MIN_ITEMS or more names in a code or config file."""
+    out = []
+    for m in _LIST.finditer(text):
+        out.append((m.start(), frozenset(_name(x) for x in _ITEM.findall(m.group(1)))))
+    if path.endswith(_RUBY_EXT):
+        for m in _WORDS.finditer(text):
+            body = next(g for g in m.groups() if g is not None)
+            words = frozenset(w for w in body.split() if _WORD.fullmatch(w))
+            if words <= _ACTIONS or _ACTION_FILTER.search(text[max(0, m.start() - 40):m.start()]):
+                continue
+            out.append((m.start(), words))
+    return [(at, items) for at, items in out if len(items) >= MIN_ITEMS]
+
+
 def _pairs(sets, lo, hi, against=None):
     """Count shared items for pairs of sets in [lo, hi), or between them and [0, against)."""
     index = collections.defaultdict(list)
@@ -91,10 +118,8 @@ def find(inv):
         if kind_of(path) == "doc":
             doc_sets += _doc_sets(text, inv, path)
             continue
-        for m in _LIST.finditer(text):
-            items = frozenset(_name(x) for x in _ITEM.findall(m.group(1)))
-            if len(items) >= MIN_ITEMS:
-                sets.append((path, inv.line_at(path, m.start()), items))
+        for at, items in code_lists(path, text):
+            sets.append((path, inv.line_at(path, at), items))
 
     # Code lists are indexed on their own, so doc lists cannot push a code name over the
     # "too common" cap and hide a code-to-code match. Doc lists are matched against code

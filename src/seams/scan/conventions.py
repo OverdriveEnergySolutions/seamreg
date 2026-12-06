@@ -16,6 +16,12 @@ whole family does.
 The pattern can be plain (most members hold B) or conditional (most members that hold A
 also hold B). A file family's pattern must be its own vocabulary: a name that every kind
 of file uses (useState, getLogger) says nothing about the family.
+
+One more family needs no folder or base class: the files anywhere in the repo that use one
+name. When most of them also call one function the repo defines, and that function is used
+almost only beside the name, the function is often its guard or a step it needs: 13 of 16
+files that read a column call the check that the column exists. That lead is made even when
+every user agrees today, because the next new user is the one that forgets.
 """
 from __future__ import annotations
 
@@ -36,6 +42,19 @@ PER_FAMILY_CONDITIONAL = 2  # and with only a conditional one
 MAX_LEADS = 250
 SHOW_MISSING = 8
 SHOW_FEATURES = 4
+# A name's users across the repo, and the function most of them also call.
+USES_MIN = 5         # files that use the name and call the function
+USES_MAX = 40        # a name in more files than this is too common to be one family
+USES_SHARE = 0.8     # share of the name's users that call the function
+USES_BACK = 0.8      # share of the function's callers that use the name: it belongs to the name
+USES_LEADS = 40
+USES_SHOW = 10       # files a lead names
+USES_OVERLAP = 0.8   # a lead whose files are mostly another's is left out
+_HEX = re.compile(r"[0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8}")
+# A function or method definition: def, function, func, fn, a method in a class body, a const arrow function.
+_DEF = re.compile(r"\b(?:def|function|func|fn)\s+(?:self\.|\([^)]*\)\s*)?([A-Za-z_]\w{2,60})"
+                  r"|^[ \t]*(?:(?:public|private|protected|static|async)\s+)*([A-Za-z_]\w{2,60})\s*\([^)\n]*\)\s*(?::[^{\n]*)?\{"
+                  r"|\b([A-Za-z_]\w{2,60})\s*[:=]\s*(?:async\s+)?(?:function\b|\([^)\n]*\)\s*=>)", re.M)
 
 STOP = set(keyword.kwlist) | {
     "self", "cls", "None", "True", "False", "super", "args", "kwargs", "this", "null", "undefined",
@@ -157,6 +176,94 @@ def _show(f):
     return f if f.startswith("'") else f"`{f}`"
 
 
+_WORDS = re.compile(r"[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])")
+
+
+def _style(name):
+    return "snake" if "_" in name.strip("_") or name.islower() else "pascal" if name[:1].isupper() else "camel"
+
+
+def _siblings(a, b):
+    """Two names of one record, such as start_time and end_time or min_lat and max_lat: they are written
+    the same way, share half their words, and neither holds the other. A name and its own guard
+    (x and x_supported) are not, and neither is a module and its method (PerUserLock, with_user_lock)."""
+    if a.lower() in b.lower() or b.lower() in a.lower() or _style(a) != _style(b):
+        return False
+    wa, wb = ({w.lower().rstrip("s") for w in _WORDS.findall(x)} for x in (a, b))
+    return 2 * len(wa & wb) >= min(len(wa), len(wb))
+
+
+def _uses(inv):
+    """Leads for 'most files that use name A also call function B', with or without breakers."""
+    feats, defined = {}, {}
+    for p in inv.read:
+        if is_test(p) or kind_of(p) != "code" or any(d in "/" + p for d in ("/migrations/", "/migrate/")):
+            continue
+        text = inv.text(p)
+        feats[p] = {f for f in _features(text, os.path.splitext(p)[1]) if not f.startswith("'")}
+        for m in _DEF.finditer(text):
+            defined.setdefault(m.group(1) or m.group(2) or m.group(3), p)
+    df = collections.Counter(f for fs in feats.values() for f in fs)
+    users = collections.defaultdict(list)
+    for p, fs in feats.items():
+        for f in fs:
+            if USES_MIN <= df[f] <= USES_MAX:
+                users[f].append(p)
+    calls = {f for f in users if f in defined and not _HEX.fullmatch(f)}
+    found = []
+    for a, files in users.items():
+        # The file that defines the name, and files that gather or re-export others, are not its users.
+        files = [p for p in files if p != defined.get(a) and not _GATHER.match(p.rsplit("/", 1)[-1])]
+        if len(files) < USES_MIN or len({os.path.dirname(p) for p in files}) < 2:
+            continue
+        n = len(files)
+        co = collections.Counter(b for p in files for b in feats[p] & calls if b != a)
+        best = None
+        for b, s in co.items():
+            # B is the narrower name. Two names that always come together are reported once.
+            if s < USES_MIN or s / n < USES_SHARE or s / df[b] < USES_BACK or _siblings(a, b):
+                continue
+            if df[b] > n or (df[b] == n and a in calls and b > a):
+                continue
+            if best is None or (s, b) > (best[1], best[0]):
+                best = (b, s)
+        if best:
+            found.append((a, best[0], best[1], files))
+
+    def score(item):
+        a, b, s, files = item
+        return 0.5 + 0.5 * (s < len(files)) + min(len(files), USES_MAX) / (2 * USES_MAX)
+
+    leads, taken = [], []
+    for item in sorted(found, key=lambda i: (-score(i), i[0])):
+        a, b, s, files = item
+        fs = set(files)
+        if any(len(fs & t) / len(fs | t) >= USES_OVERLAP for t in taken):
+            continue
+        taken.append(fs)
+        breakers = sorted(p for p in files if b not in feats[p])
+        holders = sorted(p for p in files if b in feats[p])
+        source = defined[b]
+        holders = ([source] if source in holders else []) + [p for p in holders if p != source]
+        shown = (breakers[:SHOW_MISSING] + holders)[:USES_SHOW]
+        where = f" ({source} defines it)" if source in fs else ""
+        if breakers:
+            said = (f"These break it: {', '.join(breakers[:SHOW_MISSING])}"
+                    + (f" and {len(breakers) - SHOW_MISSING} more" if len(breakers) > SHOW_MISSING else "") + ".")
+        else:
+            said = "No file breaks it yet."
+        detail = (f"{len(files)} files use `{a}`, and {s} of them also call `{b}`{where}. {said} A function that most "
+                  f"users of a name call is often its guard or a step it needs, and a new user of `{a}` that skips it "
+                  f"is drift. Search the repo for `{a}` to list every member, not only these.")
+        leads.append(Lead("convention", [(p, None, None) for p in shown], detail[:900], score=round(score(item), 2),
+                          extra={"family": f"files that use {a}", "family_kind": "uses", "members": len(files),
+                                 "breakers": breakers,
+                                 "pattern": [{"has": b, "holders": s, "of": len(files), "when": a}]}))
+        if len(leads) >= USES_LEADS:
+            break
+    return leads
+
+
 def find(inv):
     fams, df = _families(inv)
     found = {}
@@ -210,4 +317,4 @@ def find(inv):
                                              for f, s, of, cond in pats[:SHOW_FEATURES]]}))
         if len(leads) >= MAX_LEADS:
             break
-    return leads
+    return leads + _uses(inv)

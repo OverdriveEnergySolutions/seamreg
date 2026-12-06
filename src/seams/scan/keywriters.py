@@ -8,6 +8,10 @@ different currency, a missing part), every reader of the others is wrong for tha
 Measured offline on 7 repos with answer keys (2026-11-19): of 33 key seams no other lead linked, these
 leads (smallest families first, top 300) linked 8; random groups of the same sizes linked 1. The settings
 were picked while looking at those repos' misses, so the rate on a fresh repo is not known yet.
+
+The cap is shared out by family size. Keeping only the smallest families cut real large ones: on one Rails
+repo the 7 point writers that pass `unique_by` ranked 347th of 489, below the old cut at 300. Each size band
+now keeps its smallest PER_BAND families, and a band's unused share goes to the smallest families left.
 """
 from __future__ import annotations
 
@@ -18,7 +22,9 @@ from seams.scan.inventory import Lead, is_test, kind_of
 
 MIN_WRITERS = 3
 MAX_WRITERS = 25
-MAX_LEADS = 300
+BANDS = ((3, 4), (5, 8), (9, MAX_WRITERS))  # family sizes, in writers
+PER_BAND = 120
+MAX_LEADS = 360
 _KEY = r"[A-Za-z_][A-Za-z0-9_]{3,40}"
 _WRITE = [re.compile(p, re.M) for p in (
     rf"""['"]({_KEY})['"]\s*=>""",                 # 'key' => value (PHP, Ruby)
@@ -51,4 +57,15 @@ def find(inv):
     families.sort(key=lambda f: (len(f[1]), f[0]))  # smaller families are more specific
     return [Lead("key-writers", [(p, line, None) for p, line in locs], f"{len(locs)} files write `{k}`",
                  score=round(1 + 10 / len(locs), 2), extra={"key": k})
-            for k, locs in families[:MAX_LEADS]]
+            for k, locs in capped(families)]
+
+
+def capped(families):
+    """At most MAX_LEADS families, smallest first. Each band keeps its PER_BAND smallest, then the
+    smallest families left fill what the bands did not use."""
+    kept = []
+    for lo, hi in BANDS:
+        kept += [f for f in families if lo <= len(f[1]) <= hi][:PER_BAND]
+    taken = {f[0] for f in kept}
+    kept += [f for f in families if f[0] not in taken][:max(0, MAX_LEADS - len(kept))]
+    return sorted(kept, key=lambda f: (len(f[1]), f[0]))

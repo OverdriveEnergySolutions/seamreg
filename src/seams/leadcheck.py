@@ -19,7 +19,12 @@ from pathlib import Path
 from seams import split
 from seams.scan.inventory import is_test
 
-STRONG = ("dupblock", "twin", "same-file", "literal-set", "same-name", "shared-ids", "key-writers", "flow", "access")
+STRONG = ("dupblock", "twin", "same-file", "literal-set", "same-name", "shared-ids", "key-writers", "flow", "access",
+          "schema-dump", "co-change")
+# Kinds the check takes only the strongest of, by the scan's score. Co-change pairs files that share no
+# text, so no other lead finds them: on one repo the two co-change leads that named a writer family's
+# missed copies ranked 11th and 20th of 156, and no reviewer saw them. Another repo had 500 such leads.
+CAPPED = {"co-change": 40}
 BATCH = 25
 COST_PER_LEAD = 0.016  # US dollars, Sonnet 5.5 at high effort, measured on 1,670 leads
 BRIEF = Path(__file__).with_name("lead-check-brief.md")
@@ -63,6 +68,10 @@ def select(doc, known):
             continue
         seen.add(key)
         out.append(lead)
+    for kind, cap in CAPPED.items():
+        strongest = sorted((l for l in out if l["kind"] == kind), key=lambda l: -l.get("score", 0))[:cap]
+        keep = {id(l) for l in strongest}
+        out = [l for l in out if l["kind"] != kind or id(l) in keep]
     out.sort(key=lambda l: (sorted(f["path"] for f in l["files"]), l["kind"]))
     return out
 

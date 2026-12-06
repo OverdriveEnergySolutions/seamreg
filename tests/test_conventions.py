@@ -81,3 +81,42 @@ def test_imports_and_css_classes_are_not_patterns(tmp_path):
                                     f"<script>\n{imp}export default {{ name: 'N{i}' }}\n</script>\n")
     write(tmp_path, files)
     assert not leads(tmp_path)
+
+
+def test_most_users_of_a_name_call_its_guard_and_one_does_not(tmp_path):
+    # Most files that read a column first ask whether the column exists. One does not.
+    files = {"app/models/point.rb": "class Point\n  def self.altitude_decimal_supported?\n    true\n  end\n"
+                                    "  def altitude\n    altitude_decimal\n  end\nend\n"}
+    for i, folder in enumerate(["csv", "kml", "gpx", "fit", "tcx", "geojson"]):
+        guard = "" if folder == "gpx" else "if Point.altitude_decimal_supported?\n"
+        files[f"app/services/{folder}/importer.rb"] = f"class Importer{i}\n  {guard}  row[:altitude_decimal] = 1\nend\n"
+    write(tmp_path, files)
+    found = [l for l in leads(tmp_path) if l.extra.get("family_kind") == "uses"]
+    assert len(found) == 1
+    lead = found[0]
+    assert lead.extra["breakers"] == ["app/services/gpx/importer.rb"]
+    assert lead.extra["pattern"][0]["has"] == "altitude_decimal_supported"
+    assert lead.locs[0][0] == "app/services/gpx/importer.rb" and lead.locs[1][0] == "app/models/point.rb"
+    assert "6 of them also call `altitude_decimal_supported` (app/models/point.rb defines it)" in lead.detail
+
+
+def test_a_name_whose_users_all_call_the_guard_still_gives_a_lead(tmp_path):
+    files = {"lib/lock.rb": "module PerUserLock\n  def with_user_lock\n    yield\n  end\nend\n"}
+    for name in ["a", "b", "c", "d", "e"]:
+        files[f"app/{name}/job.rb"] = f"class Job{name}\n  include PerUserLock\n  def run\n    with_user_lock {{ x }}\n  end\nend\n"
+    write(tmp_path, files)
+    found = [l for l in leads(tmp_path) if l.extra.get("family_kind") == "uses"]
+    assert [l.extra["family"] for l in found] == ["files that use PerUserLock"]
+    assert found[0].extra["breakers"] == [] and "No file breaks it yet." in found[0].detail
+
+
+def test_two_names_of_one_record_are_not_a_guard(tmp_path):
+    # start_time and end_time travel together, so neither is the other's guard.
+    files = {"lib/range.rb": "class Range2\n  def end_time\n    1\n  end\nend\n"}
+    for name in ["a", "b", "c", "d", "e", "f"]:
+        files[f"app/{name}/x.rb"] = "def go\n  [start_time, end_time]\nend\n"
+    write(tmp_path, files)
+    assert not [l for l in leads(tmp_path) if l.extra.get("family_kind") == "uses"]
+    assert conventions._siblings("start_time", "end_time") and conventions._siblings("ListUsers", "UpdateUser")
+    assert not conventions._siblings("PerUserLock", "with_user_lock")
+    assert not conventions._siblings("altitude_decimal", "altitude_decimal_supported")
