@@ -110,7 +110,7 @@
           "path": "tests/test_own_seams.py",
           "test": "test_documented_commands_exist",
           "covers": "partial",
-          "note": "Checks that the docs name only real commands. It does not check that every command is documented."
+          "note": "Checks that the docs name only real commands. It does not check that every command is documented. It reads only a command right after a backtick, not one in a code block."
         }
       ],
       "risk": "low"
@@ -287,6 +287,10 @@
           "symbol": "def mismatch("
         },
         {
+          "path": "hooks/hooks.json",
+          "symbol": "\"description\""
+        },
+        {
           "path": "skills/seams-review/SKILL.md",
           "symbol": "CLAUDE_CODE_EFFORT_LEVEL"
         },
@@ -333,7 +337,7 @@
           "path": "tests/test_own_seams.py",
           "test": "test_verify_commands_match_ci",
           "covers": "partial",
-          "note": "Fails when a doc drops a command or CI's `run` steps change. It does not read a step that only `uses` an action, or the lines of a multi-line step."
+          "note": "Fails when a doc drops a command or CI's `run` steps change. It does not read a step that only `uses` an action, or the lines of a multi-line step. It reads only ci.yml."
         }
       ]
     },
