@@ -425,8 +425,9 @@ def _out(args):
     return Path(args.out) if args.out else Path(args.root) / ".seams-scan"
 
 
-# The files in the repo, outside the output folder, that each command can write. A command that is not here
-# is held to both, and a test fails until it is listed.
+# The files in the repo, outside the output folder, that each command can write (merge with --apply, and
+# verify, rerate and tie with --collect). A command that is not here is held to both, and a test fails
+# until it is listed.
 WRITES = {
     "init": (checker.REGISTRY,), "baseline": ("seams.baseline.json",),
     "merge": (checker.REGISTRY, "seams.baseline.json"), "apply": (checker.REGISTRY, "seams.baseline.json"),
@@ -436,21 +437,23 @@ WRITES = {
 }
 
 
-def _repo_top(root):
-    """The real path of the git work tree that holds `root`, or of `root` when there is none."""
-    real = Path(os.path.realpath(root))
-    return next((d for d in (real, *real.parents) if os.path.lexists(d / ".git")), real)
-
-
 def _within(path, folder):
     return path == folder or folder in path.parents
 
 
-def _repo_link(path, top):
-    """The first link inside the repo that opening `path` goes through, or None. The repo can ship such a
-    link. A link outside the repo is the user's own. Follows one step at a time, the way the system does."""
-    full = Path(os.path.join(os.getcwd(), path))
-    here, todo, hops = Path(full.anchor), list(reversed(full.parts[1:])), 0
+def _steps(path):
+    """(where an absolute path starts, its parts). On POSIX "//x" is "/x", though pathlib keeps the two apart."""
+    path = Path(path)
+    return Path("/" if os.name == "posix" else path.anchor), list(path.parts[1:])
+
+
+def _repo_link(path, root=None):
+    """(link, repo) for the first link that opening `path` goes through and a repo could have shipped, or None.
+
+    That is a link inside any git work tree, or inside `root` when there is no git. Any other link is the
+    user's own and is followed. Goes one step at a time, the way the system does."""
+    (here, parts), hops = _steps(os.path.join(os.getcwd(), path)), 0
+    todo = parts[::-1]
     while todo:
         part = todo.pop()
         if part == "..":
@@ -460,28 +463,41 @@ def _repo_link(path, top):
         if not os.path.islink(step):
             here = step
             continue
+        repo = next((d for d in (here, *here.parents) if os.path.lexists(d / ".git")), None)
+        if repo is None and root and _within(here, root):
+            repo = root
         hops += 1
-        if _within(here, top) or hops > 40:  # 40: a loop
-            return step
-        target = Path(os.readlink(step))
-        if target.is_absolute():
-            here = Path(target.anchor)
-        todo += reversed(target.parts[1:] if target.is_absolute() else target.parts)
+        if repo or hops > 40:  # 40: a loop
+            return step, repo
+        target = os.readlink(step)
+        if os.path.isabs(target):
+            here, parts = _steps(target)
+        else:
+            parts = list(Path(target).parts)
+        todo += parts[::-1]
     return None
 
 
-def _file_problem(path, root, top):
-    """Why writing the file `path` could land outside the repo through a link the repo holds, or None."""
-    link = _repo_link(path, top)
-    if not link:
+def _escape(path, root=None, same_name=False):
+    """Why writing to `path` could land outside the repo through a link the repo holds, or None. With
+    `same_name`, a place outside `root` but in the same repo counts only for a file of the same name: a
+    package can share the registry at the top of its repo, and no other file there is safe to overwrite."""
+    found = _repo_link(path, root)
+    if not found:
         return None
+    link, repo = found
     real = Path(os.path.realpath(path))
     if os.path.islink(real):
         return f"{path} goes through {link}, a link that leads nowhere"
-    # A package in a bigger repo can share the registry at the top, so a file of the same name there is fine.
-    if _within(real, Path(os.path.realpath(root))) or (_within(real, top) and real.name == Path(path).name):
-        return None
-    return f"{path} leads outside the repo through the link {link}"
+    if root and _within(real, root):
+        home = root
+    elif repo and _within(real, repo) and (not same_name or real.name == Path(path).name):
+        home = repo
+    else:
+        return f"{path} leads outside the repo through the link {link}"
+    if ".git" in (part.lower() for part in real.relative_to(home).parts):
+        return f"{path} leads into git's own folder through the link {link}"
+    return None
 
 
 def link_problem(args):
@@ -489,33 +505,36 @@ def link_problem(args):
 
     A repo can commit its own .seams-scan, with links in it that point anywhere. Every command that
     takes --out writes there, and several first delete what an earlier run left. seamreg never makes a
-    link in that folder, so any link in it, or inside the repo on the way to it, stops the command. The
-    files seamreg writes in the repo itself may be links, but only to a place inside the repo. A link
-    outside the repo is the user's own, and stays the user's choice."""
+    link in that folder, so any link in it, or inside a repo on the way to it, stops the command. The
+    files seamreg writes in the repo itself may be links, but only to a place inside the repo. Without
+    git, the repo is the --root folder. A link outside every repo is the user's own."""
+    if args.func is cmd_schema:
+        return _escape(args.write) if args.write else None
     has_out = hasattr(args, "out")
-    if not has_out and args.func is not cmd_init:
+    if not has_out and args.func not in (cmd_init, cmd_notes):
         return None
-    root = Path(args.root)
-    real_root, top = Path(os.path.realpath(root)), _repo_top(root)
-    files = []
-    if args.func is cmd_init:
-        files.append(real_root / args.checker)
-    for name in WRITES.get(args.command, (checker.REGISTRY, "seams.baseline.json")):
-        path = real_root / name
-        if name == checker.REGISTRY and getattr(args, "registry", None):
-            path = Path(args.registry)
-        if args.func is not cmd_init or not path.exists():  # init keeps a registry that exists
-            files.append(path)
+    problem = _escape(args.root)
+    if problem:
+        return problem
+    root = Path(os.path.realpath(args.root))
+    files = [root / args.checker] if args.func is cmd_init else []
+    if args.func is not cmd_notes and getattr(args, "apply", True) and getattr(args, "collect", True):
+        for name in WRITES.get(args.command, (checker.REGISTRY, "seams.baseline.json")):
+            path = root / name
+            if name == checker.REGISTRY and getattr(args, "registry", None):
+                path = Path(args.registry)
+            if args.func is not cmd_init or not path.exists():  # init keeps a registry that exists
+                files.append(path)
     for path in files:
-        problem = _file_problem(path, root, top)
+        problem = _escape(path, root, same_name=True)
         if problem:
             return problem
     if not has_out:
         return None
-    out = Path(args.out) if args.out else real_root / ".seams-scan"
-    link = _repo_link(out, top)
-    if link:
-        return f"{link} is a link"
+    out = Path(args.out) if args.out else root / ".seams-scan"
+    found = _repo_link(out, root)
+    if found:
+        return f"{found[0]} is a link"
     for folder, dirs, names in os.walk(out):  # does not go into linked folders
         for name in sorted(dirs + names):
             if os.path.islink(os.path.join(folder, name)):
