@@ -221,6 +221,40 @@
       "risk": "medium"
     },
     {
+      "id": "spend-not-capped",
+      "title": "A paid run's spend is recorded, not capped",
+      "kind": "convention",
+      "must_agree": "Every place that says what happens when a run reaches its estimate says the same thing: spend is reported against the estimate, never capped, and the run goes on.",
+      "copies": [
+        {
+          "path": "src/seams/spend.py",
+          "symbol": "never capped"
+        },
+        {
+          "path": "skills/seams-review/SKILL.md",
+          "symbol": "not capped"
+        },
+        {
+          "path": "docs/presets.md",
+          "symbol": "never capped"
+        },
+        {
+          "path": "README.md",
+          "symbol": "is not capped"
+        },
+        {
+          "path": "docs/decisions/0003-two-presets.md",
+          "symbol": "not capped"
+        },
+        {
+          "path": "docs/decisions/README.md",
+          "symbol": "not capped"
+        }
+      ],
+      "consequence": "A user reads that a run stops at its estimate, approves a run on that basis, and pays more than the estimate.",
+      "risk": "medium"
+    },
+    {
       "id": "verify-commands",
       "title": "The commands that verify a change",
       "kind": "convention",
