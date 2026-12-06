@@ -15,11 +15,16 @@ target, the files it touches and how easy it is to undo.
 Before an agent reads a seam, the packet says which kinds of file its copies are in. Only copies that
 are all code in one language can import one module. Other seams can still collapse, but only by
 generating the other copies from one source, which is a bigger change.
+
+A result file is paid work, so nothing here deletes one. A new set of packets continues the numbering
+of the last one, and the collect step reads every result, the newest last. So `--ids` can rate one
+seam again and keep every other verdict.
 """
 from __future__ import annotations
 
 import collections
 import json
+import re
 from pathlib import Path, PurePosixPath
 
 from seams import check
@@ -35,10 +40,13 @@ OUTPUT = "verdicts.json"
 FIELDS = ("id", "verdict", "collapse_by", "target", "target_exists", "touches", "reversible", "reason")
 GUARD_FIELDS = ("id", "verdict", "reason")
 OUTPUT_VERSION = 1
+# Dollars per seam with Opus at medium effort, measured on 265 seams in three repos. docs/passes.md has the run.
+COST = 0.025
 
 # The language a code file is in. A copy whose extension is not here is not code: a doc, config,
 # data, SQL, a client template. Two dialects that can import each other count as one language, and so
-# does a server template that calls the language's helpers (.erb, .haml, .slim, .eex).
+# does a server template that calls the language's helpers (.erb, .haml, .slim, .eex). C, C++ and
+# Objective-C include the same headers.
 LANGUAGE = {
     ".py": "Python", ".pyi": "Python",
     ".js": "JavaScript", ".jsx": "JavaScript", ".mjs": "JavaScript", ".cjs": "JavaScript",
@@ -48,17 +56,21 @@ LANGUAGE = {
     ".java": "JVM", ".kt": "JVM", ".kts": "JVM", ".scala": "JVM", ".groovy": "JVM",
     ".cs": "C#", ".swift": "Swift", ".dart": "Dart",
     ".ex": "Elixir", ".exs": "Elixir", ".heex": "Elixir", ".eex": "Elixir", ".leex": "Elixir",
-    ".c": "C", ".h": "C", ".cc": "C++", ".cpp": "C++", ".hpp": "C++",
-    ".sh": "Shell", ".bash": "Shell",
+    ".c": "C family", ".h": "C family", ".cc": "C family", ".cpp": "C family", ".cxx": "C family",
+    ".hpp": "C family", ".hh": "C family", ".hxx": "C family", ".m": "C family", ".mm": "C family",
+    ".lua": "Lua", ".pl": "Perl", ".pm": "Perl", ".r": "R",
+    ".sh": "Shell", ".bash": "Shell", ".zsh": "Shell",
 }
 
 
-def copy_types(seam):
-    """(Counter of what the copies are, True when every copy is code in one language)."""
+def copy_types(seam, repo):
+    """(Counter of what the copies' files are, True when every file is code in one language).
+    `repo` is a check.Repo: a copy can be a glob, and only the files it matches say what it is."""
     kinds = collections.Counter()
     for c in seam["copies"]:
-        ext = PurePosixPath(c["path"]).suffix.lower()
-        kinds[LANGUAGE.get(ext, f"{ext or 'no extension'} file")] += 1
+        for path in repo.resolve(c["path"])[0] or [c["path"]]:
+            ext = PurePosixPath(path).suffix.lower()
+            kinds[LANGUAGE.get(ext, f"{ext or 'no extension'} file")] += 1
     langs = {k for k in kinds if not k.endswith(" file")}
     return kinds, len(langs) == 1 and sum(kinds[k] for k in langs) == sum(kinds.values())
 
@@ -71,8 +83,8 @@ def _load_valid(registry_path):
     return data
 
 
-def _seam_md(i, s):
-    kinds, one = copy_types(s)
+def _seam_md(i, s, repo):
+    kinds, one = copy_types(s, repo)
     copies = ", ".join(f"`{c['path']}`" + (f" ({c['symbol']})" if c.get("symbol") else "") for c in s["copies"])
     rows = [f"### {i}. `{s['id']}`: {s['title']}", "",
             f"- Kind: {s['kind']}. Risk: {s['risk']}.",
@@ -91,10 +103,20 @@ def _seam_md(i, s):
     return "\n".join(rows) + "\n"
 
 
+def _number(path):
+    """The number in a packet's or result's name, or 0."""
+    m = re.fullmatch(re.escape(PREFIX) + r"(\d+)", path.stem)
+    return int(m.group(1)) if m else 0
+
+
 def write_packets(registry_path, root, out, batch=BATCH, ids=None):
-    """Write verdict/packets/vd-NN.md, for every seam or only the seams in `ids`. Returns the packet paths."""
+    """Write verdict/packets/vd-NN.md, for every seam or only the seams in `ids`. Returns (packet paths, seams in them)."""
+    if batch < 1:
+        raise ValueError("--batch must be 1 or more")
     data = _load_valid(registry_path)
     if ids is not None:
+        if not ids:
+            raise ValueError("--ids names no seam")
         missing = sorted(set(ids) - {s["id"] for s in data["seams"]})
         if missing:
             raise ValueError(f"no recorded seam has the id {', '.join(missing)}")
@@ -102,23 +124,27 @@ def write_packets(registry_path, root, out, batch=BATCH, ids=None):
     base = Path(out) / "verdict"
     (base / "packets").mkdir(parents=True, exist_ok=True)
     (base / "results").mkdir(exist_ok=True)
-    for old in list((base / "packets").glob("*.md")) + list((base / "results").glob("*.json")):
+    # The packets hold this machine's paths, and only `seams scan` makes the whole folder ignore itself.
+    (base / ".gitignore").write_text("*\n", encoding="utf-8")
+    packets = list((base / "packets").glob("*.md"))
+    last = max((_number(p) for p in packets + list((base / "results").glob("*.json"))), default=0)
+    for old in packets:
         old.unlink()
     (base / "brief.md").write_text(BRIEF.read_text(encoding="utf-8"), encoding="utf-8")
     seams = sorted(data["seams"], key=lambda s: s["id"])
-    paths = []
+    repo, paths = check.Repo(root), []
     for i in range(0, len(seams), batch):
-        name = f"{PREFIX}{i // batch + 1:02d}"
+        name = f"{PREFIX}{last + i // batch + 1:02d}"
         rows = [f"# Verdict packet {name}", "",
                 f"Repo root: `{Path(root).resolve()}`",
                 f"Brief: `{(base / 'brief.md').resolve()}`. Read it first and follow it exactly.",
                 f"Output file: `{(base / 'results' / f'{name}.json').resolve()}`", "",
                 f"## Seams ({len(seams[i:i + batch])})", ""]
-        rows += [_seam_md(j, s) for j, s in enumerate(seams[i:i + batch], 1)]
+        rows += [_seam_md(j, s, repo) for j, s in enumerate(seams[i:i + batch], 1)]
         p = base / "packets" / f"{name}.md"
         p.write_text("\n".join(rows), encoding="utf-8")
         paths.append(p)
-    return paths
+    return paths, len(seams)
 
 
 def problem(row):
@@ -145,14 +171,18 @@ def problem(row):
     return None
 
 
-def collect(registry_path, out):
-    """Check the agents' verdicts and write verdicts.json. The registry is not changed.
-    Returns (report lines, counts)."""
+def collect(registry_path, root, out):
+    """Check the agents' verdicts, from every run, and write verdicts.json. A later run's verdict
+    replaces an earlier one. The registry is not changed. Returns (report lines, counts)."""
     data = _load_valid(registry_path)
+    base = Path(out) / "verdict"
+    if not (base / "results").is_dir():
+        raise ValueError(f"no {base / 'results'}. Run `seams verdict` first, or pass the --root and --out it ran with.")
     by_id = {s["id"]: s for s in data["seams"]}
+    repo = check.Repo(root)
     lines, counts = [], collections.Counter()
-    kept = {}
-    for f in sorted((Path(out) / "verdict" / "results").glob("*.json")):
+    kept, source = {}, {}
+    for f in sorted((base / "results").glob("*.json"), key=lambda p: (_number(p), p.name)):
         counts["files"] += 1
         try:
             rows = check.load(f)
@@ -164,15 +194,15 @@ def collect(registry_path, out):
             continue
         for r in rows:
             sid = r.get("id") if isinstance(r, dict) else None
-            why = "unknown id" if sid not in by_id else problem(r)
+            why = "unknown id" if not isinstance(sid, str) or sid not in by_id else problem(r)
             if why:
                 lines.append(f"- `{f.name}`: skipped an entry ({why}): {json.dumps(r)[:160]}")
                 counts["skipped"] += 1
                 continue
-            _, one = copy_types(by_id[sid])
+            _, one = copy_types(by_id[sid], repo)
             row = {k: r[k] for k in (GUARD_FIELDS if r["verdict"] == "guard" else FIELDS) if k in r}
             row["one_language"] = one
-            kept[sid] = row
+            kept[sid], source[sid] = row, f.stem
     rows = [kept[i] for i in sorted(kept)]
     for r in rows:
         counts[r["verdict"]] += 1
@@ -181,19 +211,25 @@ def collect(registry_path, out):
             counts[f"reversible_{r['reversible']}"] += 1
             if r["collapse_by"] == "import" and not r["one_language"]:
                 counts["import_across_languages"] += 1
-    base = Path(out) / "verdict"
     (base / OUTPUT).write_text(json.dumps({"verdicts_version": OUTPUT_VERSION, "verdicts": rows}, indent=2) + "\n",
                                encoding="utf-8")
     missing = sorted(set(by_id) - set(kept))
     counts["rated"] = len(rows)
     counts["missing"] = len(missing)
-    return _report(rows, by_id, lines, missing), counts
+    current = {p.stem for p in (base / "packets").glob("*.md")}
+    earlier = sorted(sid for sid, stem in source.items() if stem not in current)
+    counts["earlier"] = len(earlier)
+    return _report(rows, by_id, lines, missing, earlier), counts
 
 
-def _report(rows, by_id, problems, missing):
+def _report(rows, by_id, problems, missing, earlier):
     out = [f"{len(rows)} seams have a verdict: "
            f"{sum(r['verdict'] == 'guard' for r in rows)} guard, {sum(r['verdict'] == 'collapse' for r in rows)} collapse.",
-           "A verdict is advice. Nothing in the repo or the registry changed.", ""]
+           "A verdict is advice. Nothing in the repo or the registry changed."]
+    if earlier:
+        out.append(f"From an earlier run ({len(earlier)}), so the code may have changed since: "
+                   + ", ".join(f"`{i}`" for i in earlier[:40]) + ("..." if len(earlier) > 40 else ""))
+    out.append("")
     collapses = [r for r in rows if r["verdict"] == "collapse"]
     if collapses:
         out += ["## Collapse", ""]

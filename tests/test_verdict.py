@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import json
+import subprocess
 
-from seams import cli, verdict
+from seams import check, cli, verdict
 
 
 def seam(i, paths=("a.py", "b.py"), **extra):
@@ -24,13 +25,26 @@ def collapse(sid, **over):
     return {**row, **over}
 
 
-def test_copy_types_tell_one_language_from_mixed():
-    assert verdict.copy_types(seam(1, ("a.py", "b.py")))[1] is True
-    assert verdict.copy_types(seam(1, ("a.ts", "b.tsx", "c.vue")))[1] is True
-    assert verdict.copy_types(seam(1, ("a.py", "c.ts")))[1] is False
-    assert verdict.copy_types(seam(1, ("app/x.rb", "app/views/x.html.erb")))[1] is True  # a server template
-    kinds, one = verdict.copy_types(seam(1, ("a.py", "README.md")))
-    assert not one and kinds == {"Python": 1, ".md file": 1}
+def test_copy_types_tell_one_language_from_mixed(tmp_path):
+    def one(*paths):
+        return verdict.copy_types(seam(1, paths), check.Repo(tmp_path))[1]
+    assert one("a.py", "b.py") and one("a.ts", "b.tsx", "c.vue")
+    assert one("app/x.rb", "app/views/x.html.erb")  # a server template
+    assert one("src/p.h", "src/p.cpp") and one("a.m", "b.h")  # one header serves both
+    assert one("a.lua", "b.lua") and one("a.pl", "b.pm") and one("a.R", "b.r") and one("a.sh", "b.zsh")
+    assert not one("a.py", "c.ts")
+    kinds, same = verdict.copy_types(seam(1, ("a.py", "README.md")), check.Repo(tmp_path))
+    assert not same and kinds == {"Python": 1, ".md file": 1}
+
+
+def test_a_glob_copy_is_what_its_files_are(tmp_path):
+    (tmp_path / "handlers").mkdir()
+    for f in ("a.py", "handlers/one.py", "handlers/two.py"):
+        (tmp_path / f).write_text("x\n")
+    s = seam(1, ("handlers/**/*", "a.py"))
+    assert verdict.copy_types(s, check.Repo(tmp_path)) == ({"Python": 3}, True)
+    (tmp_path / "handlers/notes.md").write_text("x\n")
+    assert verdict.copy_types(s, check.Repo(tmp_path))[1] is False
 
 
 def test_packets_hold_every_seam_with_its_copy_types(tmp_path, capsys):
@@ -89,6 +103,88 @@ def test_ids_limit_the_packets(tmp_path):
     [packet] = (root / ".seams-scan/verdict/packets").glob("*.md")
     assert "`s1`" in packet.read_text() and "`s2`" not in packet.read_text()
     assert cli.main(["verdict", "--root", str(root), "--ids", "nope"]) == 2
+
+
+def rate(root, reason, *flags):
+    """One run: write packets, then answer each the way a rater does, in the file the packet names."""
+    assert cli.main(["verdict", "--root", str(root), *flags]) == 0
+    for p in (root / ".seams-scan/verdict/packets").glob("*.md"):
+        text = p.read_text()
+        ids = [line.split("`")[1] for line in text.splitlines() if line.startswith("### ")]
+        target = text.split("Output file: `")[1].split("`")[0]
+        with open(target, "x") as fh:  # "x": a packet must never name a file that exists
+            json.dump([{"id": i, "verdict": "guard", "reason": reason} for i in ids], fh)
+
+
+def reasons(root):
+    doc = json.loads((root / ".seams-scan/verdict/verdicts.json").read_text())
+    return {r["id"]: r["reason"] for r in doc["verdicts"]}
+
+
+def test_a_second_run_keeps_every_earlier_verdict(tmp_path, capsys):
+    root = repo(tmp_path, [seam(i) for i in range(20)])
+    rate(root, "first")
+    rate(root, "second", "--ids", "s3")  # before any collect
+    assert cli.main(["verdict", "--root", str(root), "--collect"]) == 0
+    assert reasons(root) == {f"s{i}": "second" if i == 3 else "first" for i in range(20)}
+    assert "19 are from an earlier run" in capsys.readouterr().out
+    rate(root, "third", "--ids", "s3,s4")  # and after one
+    assert cli.main(["verdict", "--root", str(root), "--collect"]) == 0
+    got = reasons(root)
+    assert len(got) == 20 and got["s3"] == got["s4"] == "third" and got["s5"] == "first"
+
+
+def test_the_newest_run_wins_past_99_packets(tmp_path):
+    root = repo(tmp_path, [seam(1)])
+    cli.main(["verdict", "--root", str(root)])
+    res = root / ".seams-scan/verdict/results"
+    for n, reason in ((99, "old"), (100, "new")):
+        (res / f"vd-{n}.json").write_text(json.dumps([{"id": "s1", "verdict": "guard", "reason": reason}]))
+    cli.main(["verdict", "--root", str(root), "--collect"])
+    assert reasons(root) == {"s1": "new"}
+
+
+def test_bad_flags_stop_before_any_file_changes(tmp_path, capsys):
+    root = repo(tmp_path, [seam(1), seam(2)])
+    rate(root, "first")
+    folder = root / ".seams-scan/verdict"
+    before = {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+    for flags in (["--batch", "0"], ["--batch", "-5"], ["--ids", ""], ["--ids", " , "], ["--ids", "nope"]):
+        assert cli.main(["verdict", "--root", str(root), *flags]) == 2, flags
+    assert {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()} == before
+
+
+def test_collect_skips_a_row_whose_id_is_not_text(tmp_path):
+    root = repo(tmp_path, [seam(1), seam(2)])
+    cli.main(["verdict", "--root", str(root)])
+    (root / ".seams-scan/verdict/results/vd-01.json").write_text(json.dumps(
+        [{"id": ["s1"], "verdict": "guard", "reason": "r"}, {"id": {}, "verdict": "guard", "reason": "r"}, "s1",
+         {"id": "s2", "verdict": "guard", "reason": "r"}]))
+    assert cli.main(["verdict", "--root", str(root), "--collect"]) == 0
+    assert reasons(root) == {"s2": "r"}
+
+
+def test_collect_without_packets_says_what_to_do(tmp_path, capsys):
+    root = repo(tmp_path, [seam(1)])
+    assert cli.main(["verdict", "--root", str(root), "--collect"]) == 2
+    assert "--out" in capsys.readouterr().err
+
+
+def test_the_hint_repeats_the_folders_and_gives_the_cost(tmp_path, capsys):
+    root = repo(tmp_path, [seam(i) for i in range(20)])
+    out = tmp_path / "my out"
+    assert cli.main(["verdict", "--root", str(root), "--out", str(out)]) == 0
+    text = capsys.readouterr().out
+    assert f"seams verdict --collect --root {root} --out '{out}'`" in text
+    assert "about $0.50 for 20 seam(s)" in text
+
+
+def test_git_ignores_the_packets_without_a_scan(tmp_path):
+    root = repo(tmp_path, [seam(1)])
+    cli.main(["verdict", "--root", str(root)])
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    seen = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "-uall"], check=True, capture_output=True, text=True)
+    assert "seams.json" in seen.stdout and ".seams-scan" not in seen.stdout
 
 
 def test_brief_example_matches_what_collect_accepts():
