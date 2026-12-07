@@ -235,8 +235,8 @@ def last_run(out):
     return _last(_header(out))
 
 
-def last_finished(out):
-    for run in reversed(_header(out)["runs"]):
+def last_finished(out, repair=True):
+    for run in reversed(_header(out, repair)["runs"]):
         if run.get("status") in ("finished", "stopped"):
             return run
     return None
