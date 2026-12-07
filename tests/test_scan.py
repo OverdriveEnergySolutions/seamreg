@@ -142,7 +142,7 @@ def test_cli_writes_both_files_and_ignores_its_own_folder(tmp_path, capsys):
     data = json.loads((out / "leads.json").read_text())
     assert data["leads_version"] == scan.LEADS_VERSION
     assert (out / "leads.md").read_text().startswith("# Seam scan leads")
-    assert (out / ".gitignore").read_text() == "*\n"
+    assert (out / ".gitignore").read_text() == scan.MARK
     assert "Leads are hints, not seams." in capsys.readouterr().out
 
 

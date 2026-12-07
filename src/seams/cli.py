@@ -14,6 +14,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from seams import OUT_DIR
 from seams import check as checker
 from seams.check import RULES_IGNORE_LINES
 from seams import split as splitter
@@ -176,7 +177,7 @@ def cmd_scan(args):
     if not root.is_dir():
         print(f"seams: root '{root}' is not a folder", file=sys.stderr)
         return 2
-    out = Path(args.out) if args.out else root / ".seams-scan"
+    out = _out(args)
     registry = None
     reg_path = root / checker.REGISTRY
     if reg_path.exists():
@@ -283,6 +284,8 @@ def cmd_rerate(args):
         return 2
     try:
         if args.collect:
+            if _no_results(out, "rerate"):
+                return 2
             lines, counts, errors = rerate.collect(reg, out)
             report = out / "rerate" / "rerate-report.md"
             report.write_text("# Risk re-rating report\n\n" + ("\n".join(lines) or "No risk changed.") + "\n",
@@ -303,6 +306,18 @@ def cmd_rerate(args):
     return 0
 
 
+def _no_results(out, step):
+    """True, after a message, when --collect has no results to read: a typo in --out, a step that was not
+    run, or agents that have not written yet. Without this, collect would report 0 results as a success
+    and write the registry."""
+    folder = Path(out) / step / "results"
+    if folder.is_dir() and any(folder.glob("*.json")):
+        return False
+    print(f"seams: {folder} holds no results, so there is nothing to collect, and seams changed nothing. "
+          f"Check --out, or run `seams {step}` and its agents first.", file=sys.stderr)
+    return True
+
+
 def cmd_verify(args):
     from seams import verify
 
@@ -312,6 +327,8 @@ def cmd_verify(args):
         print(f"seams: no {reg}.", file=sys.stderr)
         return 2
     if args.collect:
+        if _no_results(out, "verify"):
+            return 2
         try:
             lines, private, errors, counts = verify.collect(reg, out)
         except ValueError as e:
@@ -349,8 +366,12 @@ def cmd_verify(args):
     return 0
 
 
+
+
 def _out(args):
-    return Path(args.out) if args.out else Path(args.root) / ".seams-scan"
+    """The output folder as the commands name it in what they print. The checks in main() use
+    _default_out, the real path of the same folder, and compare folders by the disk's own ids."""
+    return Path(args.out) if args.out else Path(args.root) / OUT_DIR
 
 
 # The files in the repo, outside the output folder, that each command can write (merge with --apply, and
@@ -460,14 +481,22 @@ def link_problem(args):
             return problem
     if not has_out:
         return None
-    out = Path(args.out) if args.out else root / ".seams-scan"
+    out = Path(args.out) if args.out else root / OUT_DIR
     found = _repo_link(out, root)
     if found:
         return f"{found[0]} is a link"
+    import stat
     for folder, dirs, names in os.walk(out):  # does not go into linked folders
         for name in sorted(dirs + names):
-            if os.path.islink(os.path.join(folder, name)):
+            path = os.path.join(folder, name)
+            if os.path.islink(path):
                 return f"{Path(folder) / name} is a link"
+            try:
+                mode = os.lstat(path).st_mode
+            except OSError:
+                continue  # gone since the listing
+            if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):  # a pipe or a device: opening it can hang
+                return f"{Path(folder) / name} is a special file, such as a pipe, not a plain file"
     return None
 
 
@@ -486,28 +515,44 @@ ONLY_READ = {"presets", "next"}
 
 
 def _default_out(args):
-    return Path(os.path.realpath(args.root)) / ".seams-scan"
+    return Path(os.path.realpath(args.root)) / OUT_DIR
+
+
+def _mark_lines(text):
+    """The lines of a .gitignore as git reads them: no BOM, no line-ending or trailing spaces, no blank lines."""
+    if text.startswith(b"\xef\xbb\xbf"):
+        text = text[3:]
+    return [line for line in (raw.rstrip(b" ") for raw in text.splitlines()) if line]
 
 
 def _marked(out):
-    """True when `out` holds seamreg's .gitignore. Looks before it reads, and reads only a few bytes, so a
-    link, a device or a pipe in its place can neither hang nor fill memory."""
+    """True when `out` holds seamreg's .gitignore, however an editor saved it. It opens the file without
+    following a link or waiting on a pipe, checks what it opened, and reads only a few bytes, so nothing
+    swapped in after the look can hang it or fill memory."""
     import stat
     from seams.scan import MARK
     mark = out / ".gitignore"
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     try:
-        info = os.lstat(mark)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > 64:
+        if not stat.S_ISREG(os.lstat(mark).st_mode):  # where there is no O_NOFOLLOW
             return False
-        with open(mark, "rb") as fh:
-            return fh.read(64).strip() == MARK.strip().encode()  # any line ending, or none
+        fd = os.open(mark, flags)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > 64:
+                return False
+            text = os.read(fd, 65)
+        finally:
+            os.close(fd)
     except OSError:
         return False
+    return _mark_lines(text) == _mark_lines(MARK.encode())
 
 
 def _ours(out, args):
     """True when seamreg may write in the folder `out`: it is missing, empty, holds seamreg's mark, or is
-    the default .seams-scan, which is seamreg's by its name."""
+    the default .seams-scan, which is seamreg's by its name. A default folder that is a link is not: a repo
+    can ship one, and the user may then name its target."""
     try:
         if not os.listdir(out):
             return True
@@ -515,29 +560,73 @@ def _ours(out, args):
         return True  # the command makes the folder, or fails on its own
     except OSError:
         return True  # unread_problem names a folder it cannot list
-    return _marked(out) or _same_folder(out, _default_out(args))
+    default = _default_out(args)
+    return _marked(out) or (not os.path.islink(default) and _same_folder(out, default))
+
+
+def _say_mark():
+    from seams.scan import MARK
+    return " and ".join(f"'{line}'" for line in MARK.splitlines())
+
+
+def _first_stop(target):
+    """Where the system stops on the way to target: target itself when it exists, else the last part of
+    the path that exists, or the first part that is not a folder. On POSIX a '..' goes up from where a
+    link led, as the system does. Windows drops '..' from the text first, so abspath is right there."""
+    path = Path(os.path.abspath(target)) if os.name == "nt" else Path(target)
+    here = Path(path.anchor) if path.anchor else Path.cwd()
+    for part in path.parts[1:] if path.anchor else path.parts:
+        if part == "..":
+            if os.path.islink(here) and not os.path.exists(here):
+                return here  # the system cannot go up from a link to nothing
+            here = Path(os.path.realpath(here)).parent
+            continue
+        step = here / part
+        if not os.path.lexists(step):
+            return here  # a file, or a link to nothing, stops here too: the caller names it
+        here = step
+    return here
 
 
 def out_problem(args):
-    """Why a typed --out is not seamreg's to write in, or None.
+    """Why the output folder is not seamreg's to write in, or None.
 
-    seamreg writes a .gitignore of "*" in its output folder and clears folders there. In any other folder
-    that would hide the folder from git and could delete files that are not seamreg's. So a typed --out
-    must be missing, empty, or a folder seamreg made. The default .seams-scan is seamreg's by its name."""
-    if not getattr(args, "out", None):
+    seamreg writes its .gitignore (MARK, which ignores everything) in its output folder and clears folders
+    there. In any other folder that would hide the folder from git and could delete files that are not
+    seamreg's. So a typed --out must be missing, empty, or a folder seamreg made. The default .seams-scan is
+    seamreg's by its name. A command that only reads may read a folder another tool made, but not the repo
+    or a folder above it. No command can use a file."""
+    if not hasattr(args, "out"):
         return None
-    if os.path.islink(args.out) and not os.path.exists(args.out):
-        return f"{args.out} is a link to a folder that does not exist"
-    out, root = Path(os.path.realpath(args.out)), Path(os.path.realpath(args.root))
+    root = Path(os.path.realpath(args.root))
+    if not args.out and not os.path.isdir(root):
+        return None  # the command says the root is not a folder; the user typed no --out to fix
+    target = Path(args.out) if args.out else _default_out(args)
+    if _repo_link(target, root):
+        return None  # link_problem names the link; what lies behind it is not the user's to fix
+    first = _first_stop(target)
+    if os.path.islink(first) and not os.path.exists(first):
+        return f"{first} is a link to a folder that does not exist"
+    if os.path.lexists(first) and not os.path.isdir(first):
+        return f"{first} is a file, not a folder"
+    if not args.out:
+        return None
+    out = Path(os.path.realpath(args.out))
     if any(_same_folder(out, d) for d in (root, *root.parents)):
         return f"{args.out} is the repo or a folder above it"
+    if args.command in ONLY_READ:
+        return None  # it writes nothing, so it may read a folder that another tool made
     # Inside the repo, only the part below it counts, so a repo that lives under a .git folder still works.
     parts = out.relative_to(root).parts if _within(out, root) else out.parts
     if ".git" in (part.casefold() for part in parts):
         return f"{args.out} is in git's own folder"
     if not _ours(out, args):
-        return (f"{args.out} holds files that seams did not make. If an older seams made that folder, put a "
-                ".gitignore of * in it")
+        if os.path.lexists(out / ".gitignore"):
+            how = "an older seams wrote a .gitignore of a lone *: replace that file"
+        else:
+            how = "the oldest seams wrote no .gitignore: add one there"
+        return (f"{args.out} holds files that seams did not make. If seams made that folder, {how}, as a UTF-8 "
+                f"text file of exactly these lines: {_say_mark()}")
     return None
 
 
@@ -625,8 +714,8 @@ def cmd_looked_at(args):
 def cmd_presets(args):
     from seams import presets, spend
     try:
-        rep = presets.report(args.root, _out(args), args.preset, args.set or (), spend.last_finished(_out(args)),
-                             args.focus)
+        rep = presets.report(args.root, _out(args), args.preset, args.set or (),
+                             spend.last_finished(_out(args), repair=False), args.focus)  # it only reads
     except FileNotFoundError:
         print("seams: no scan yet. Run `seams scan` first: the estimate counts its leads.", file=sys.stderr)
         return 2
@@ -753,6 +842,8 @@ def cmd_tie(args):
         return 2
     try:
         if args.collect:
+            if _no_results(out, "tie"):
+                return 2
             lines, errors, counts = tie.collect(reg, args.root, out)
             report = out / "tie" / "tie-report.md"
             report.parent.mkdir(parents=True, exist_ok=True)
@@ -1094,14 +1185,16 @@ def main(argv=None):
     args = build_parser().parse_args(argv)
     problem = out_problem(args)
     if problem:
-        print(f"seams: {problem}. seams writes a .gitignore and clears folders in its output folder, so it "
-              "stopped before it changed anything. Pass a new or empty folder with --out, or leave --out off.",
-              file=sys.stderr)
+        why = "" if args.command in ONLY_READ else " seams writes a .gitignore and clears folders in its output folder."
+        fix = ("Pass a new or empty folder with --out, or leave --out off." if args.out else
+               "Move or remove what it names, or pass a new or empty folder with --out.")
+        print(f"seams: {problem}.{why} It stopped before it changed anything. {fix}", file=sys.stderr)
         return 2
     problem = link_problem(args)
     if problem:
-        print(f"seams: {problem}. `seams {args.command}` can write there, so it stopped before it changed anything. "
-              "Check where the link points. Then remove it, or name the real file or folder.", file=sys.stderr)
+        does = "reads" if args.command in ONLY_READ else "can write"
+        print(f"seams: {problem}. `seams {args.command}` {does} there, so it stopped before it changed anything. "
+              "Check what it is and where it points. Then remove it, or name the real file or folder.", file=sys.stderr)
         return 2
     folder = unread_problem(args)
     if folder:
@@ -1111,7 +1204,8 @@ def main(argv=None):
     if not hasattr(args, "out"):
         return args.func(args)
     code = args.func(args)
-    _mark(Path(args.out) if args.out else _default_out(args))  # it lists the folder before it marks it
+    if args.command not in ONLY_READ:  # a command that only reads changes nothing, the mark included
+        _mark(Path(args.out) if args.out else _default_out(args))  # it lists the folder before it marks it
     return code
 
 
