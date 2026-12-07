@@ -368,7 +368,10 @@ def cmd_verdict(args):
         return 2
     again = "".join(f" --{k} {shlex.quote(v)}" for k, v in (("root", args.root if args.root != "." else None),
                                                            ("out", args.out), ("registry", args.registry)) if v)
-    which = (f"{paths[0].name}" if len(paths) == 1 else f"{paths[0].name} to {paths[-1].name}") if paths else "none"
+    if not paths:
+        print("seams: no seam to rate, so no packet was written and no rater needs to start.")
+        return 0
+    which = f"{paths[0].name}" if len(paths) == 1 else f"{paths[0].name} to {paths[-1].name}"
     print(f"{len(paths)} new verdict packet(s) in {out / 'verdict' / 'packets'}: {which}. Start one seam-verdict-rater "
           f"agent for each new packet, then run `seams verdict --collect{again}`.")
     print(f"Cost: about ${n * verdict.COST:.2f} for {n} seam(s) with Opus at medium effort (measured on "
