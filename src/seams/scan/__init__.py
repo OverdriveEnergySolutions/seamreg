@@ -241,10 +241,15 @@ def render_md(doc, only_new=False):
     return "\n".join(out) + "\n"
 
 
+# The .gitignore in the output folder. It keeps the folder out of git, and it marks the folder as
+# seamreg's own: `seams` writes in a folder the user names only when it is empty or holds this file.
+MARK = "*\n"
+
+
 def write(doc, out_dir, only_new=False):
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    (out / ".gitignore").write_text("*\n", encoding="utf-8")
+    (out / ".gitignore").write_bytes(MARK.encode())  # bytes: text mode on Windows would write "*\r\n"
     (out / "leads.json").write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
     (out / "leads.md").write_text(render_md(doc, only_new), encoding="utf-8")
     stale = out / "shown.json"  # what an older split showed; a new scan makes it wrong
