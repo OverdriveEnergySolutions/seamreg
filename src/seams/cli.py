@@ -177,7 +177,7 @@ def cmd_scan(args):
     if not root.is_dir():
         print(f"seams: root '{root}' is not a folder", file=sys.stderr)
         return 2
-    out = Path(args.out) if args.out else root / ".seams-scan"
+    out = _out(args)
     registry = None
     reg_path = root / checker.REGISTRY
     if reg_path.exists():
@@ -286,6 +286,7 @@ def cmd_rerate(args):
         if args.collect:
             lines, counts, errors = rerate.collect(reg, out)
             report = out / "rerate" / "rerate-report.md"
+            report.parent.mkdir(parents=True, exist_ok=True)
             report.write_text("# Risk re-rating report\n\n" + ("\n".join(lines) or "No risk changed.") + "\n",
                               encoding="utf-8")
             if errors:
@@ -381,8 +382,13 @@ def cmd_verify(args):
     return 0
 
 
+OUT_DIR = ".seams-scan"  # the default output folder, in the root
+
+
 def _out(args):
-    return Path(args.out) if args.out else Path(args.root) / ".seams-scan"
+    """The output folder as the commands name it in what they print. The checks in main() use
+    _default_out, the real path of the same folder, and compare folders by the disk's own ids."""
+    return Path(args.out) if args.out else Path(args.root) / OUT_DIR
 
 
 # The files in the repo, outside the output folder, that each command can write (merge with --apply, and
@@ -492,7 +498,7 @@ def link_problem(args):
             return problem
     if not has_out:
         return None
-    out = Path(args.out) if args.out else root / ".seams-scan"
+    out = Path(args.out) if args.out else root / OUT_DIR
     found = _repo_link(out, root)
     if found:
         return f"{found[0]} is a link"
@@ -518,23 +524,33 @@ ONLY_READ = {"presets", "next"}
 
 
 def _default_out(args):
-    return Path(os.path.realpath(args.root)) / ".seams-scan"
+    return Path(os.path.realpath(args.root)) / OUT_DIR
 
 
 def _marked(out):
-    """True when `out` holds seamreg's .gitignore. Looks before it reads, and reads only a few bytes, so a
-    link, a device or a pipe in its place can neither hang nor fill memory."""
+    """True when `out` holds seamreg's .gitignore, with any line ending. It opens the file without following
+    a link or waiting on a pipe, checks what it opened, and reads only a few bytes, so nothing swapped in
+    can hang it or fill memory."""
     import stat
     from seams.scan import MARK
     mark = out / ".gitignore"
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     try:
-        info = os.lstat(mark)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > 64:
+        if not stat.S_ISREG(os.lstat(mark).st_mode):  # where there is no O_NOFOLLOW
             return False
-        with open(mark, "rb") as fh:
-            return fh.read(64).strip() == MARK.strip().encode()  # any line ending, or none
+        fd = os.open(mark, flags)
     except OSError:
         return False
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 64:
+            return False
+        text = os.read(fd, 65).replace(b"\r\n", b"\n").strip()
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+    return text == MARK.strip().encode()
 
 
 def _ours(out, args):
@@ -558,9 +574,14 @@ def out_problem(args):
     must be missing, empty, or a folder seamreg made. The default .seams-scan is seamreg's by its name."""
     if not getattr(args, "out", None):
         return None
+    root = Path(os.path.realpath(args.root))
+    if _repo_link(args.out, root):
+        return None  # link_problem names the link; what lies behind it is not the user's to fix
     if os.path.islink(args.out) and not os.path.exists(args.out):
         return f"{args.out} is a link to a folder that does not exist"
-    out, root = Path(os.path.realpath(args.out)), Path(os.path.realpath(args.root))
+    if os.path.exists(args.out) and not os.path.isdir(args.out):
+        return f"{args.out} is a file, not a folder"
+    out = Path(os.path.realpath(args.out))
     if any(_same_folder(out, d) for d in (root, *root.parents)):
         return f"{args.out} is the repo or a folder above it"
     # Inside the repo, only the part below it counts, so a repo that lives under a .git folder still works.
@@ -568,8 +589,8 @@ def out_problem(args):
     if ".git" in (part.casefold() for part in parts):
         return f"{args.out} is in git's own folder"
     if not _ours(out, args):
-        return (f"{args.out} holds files that seams did not make. If an older seams made that folder, put a "
-                ".gitignore of * in it")
+        return (f"{args.out} holds files that seams did not make. If seams made that folder, put a .gitignore "
+                "in it with these two lines: '# made by seams' and '*'")
     return None
 
 
@@ -1152,7 +1173,8 @@ def main(argv=None):
     if not hasattr(args, "out"):
         return args.func(args)
     code = args.func(args)
-    _mark(Path(args.out) if args.out else _default_out(args))  # it lists the folder before it marks it
+    if args.command not in ONLY_READ:  # a command that only reads changes nothing, the mark included
+        _mark(Path(args.out) if args.out else _default_out(args))  # it lists the folder before it marks it
     return code
 
 
