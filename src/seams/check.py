@@ -333,10 +333,12 @@ def primitives_errors(root, registry, repo=None, links=True):
         for sid in p.get("seams", []) if links else []:
             if sid not in seam_ids:
                 errors.append(f"{at}: seam '{sid}' is not in {REGISTRY}")
+            elif sid in owner and owner[sid][0] is p:  # by the entry, not its id: two entries can share an id
+                errors.append(f"{at}: seam '{sid}' is listed twice")
             elif sid in owner:
-                errors.append(f"{at}: seam '{sid}' already belongs to primitive '{owner[sid]}'")
+                errors.append(f"{at}: seam '{sid}' already belongs to primitive '{owner[sid][1]}'")
             else:
-                owner[sid] = p["id"]
+                owner[sid] = (p, p["id"])
     return errors
 
 
@@ -474,20 +476,42 @@ def _glob_match(parts, segs):
     return bool(segs) and _segment_match(segs[0], parts[0]) and _glob_match(parts[1:], segs[1:])
 
 
+def _backward_range(pattern):
+    """True when a [...] in `pattern` holds a range that runs backward, such as r-i in [user-id]."""
+    for m in re.finditer(r"\[!?\]?[^\]]*\]", pattern):
+        body = m.group()[1:-1]
+        body = body[1:] if body.startswith("!") else body
+        if any(a > b for a, b in re.findall(r"(.)-(.)", body)):
+            return True
+    return False
+
+
 def _segment_match(name, pattern):
+    # Python 3.9 cannot read [user-id] as a class, and 3.12 and later drop the backward range r-i and read
+    # [used]. So the checker takes such a segment as a name on every version: a copy in app/[user-id]/
+    # passes or fails the same in every CI job.
+    if _backward_range(pattern):
+        return name == pattern
     try:
         return fnmatch.fnmatchcase(name, pattern)
-    except re.error:  # Python 3.9 cannot read [user-id] as a class (r-i is a backward range): take it as a name
+    except re.error:
         return name == pattern
 
 
 def _is_worktree(folder):
-    """True for a git worktree: another checkout of a repo, with files that are not this checkout's."""
+    """True for a linked git worktree: another checkout of a repo, with files that are not this checkout's.
+    Its .git is a file that names its git folder, and git keeps a `commondir` file there. A submodule's .git
+    file also names a git folder, even one under .git/worktrees/ when the repo is itself a worktree, but that
+    folder has no `commondir`, so a submodule's files stay in the check."""
     try:
         with open(os.path.join(folder, ".git"), "rb") as fh:
-            return b"/worktrees/" in fh.read(2000).replace(b"\\", b"/")
+            line = fh.read(4096).split(b"\n", 1)[0].strip()
     except OSError:
         return False  # .git is a folder: a repo of its own
+    if not line.startswith(b"gitdir:"):
+        return False
+    gitdir = os.path.join(folder, os.fsdecode(line[len(b"gitdir:"):].strip()))
+    return os.path.isfile(os.path.join(gitdir, "commondir"))
 
 
 class Repo:
@@ -522,7 +546,11 @@ class Repo:
         return self._files
 
     def holds_a_file(self, folder):
-        """True when the walk finds a file under `folder`, also when it is a link to a file elsewhere in the repo."""
+        """True when the walk finds a file under `folder`, also when it is a link to a file elsewhere in the repo.
+        A folder in another worktree holds none, as in files()."""
+        parts = Path(folder).parts
+        if any(_is_worktree(self.root.joinpath(*parts[:i])) for i in range(1, len(parts) + 1)):
+            return False
         return next(self._walk(self.root / folder), None) is not None
 
     def _walk(self, start):
@@ -1010,12 +1038,37 @@ def run_stop_hook(stdin, root=None):
     return {"decision": "block", "reason": "\n\n".join(text + broken)}
 
 
+CHECKER_HEAD = '"""Check a repo\'s seams registry (seams.json) against the repo.'  # how a copy of this file starts
+
+
+def find_copy(root):
+    """The repo-relative path of the repo's copy of this checker, or None. `seams init --checker` can put it
+    anywhere, so this looks at the start of each .py file when the usual place has none."""
+    if os.path.isfile(os.path.join(root, "scripts", "seams_check.py")):
+        return "scripts/seams_check.py"
+    repo = Repo(root)
+    for f in repo.files():
+        if f.endswith(".py"):
+            try:
+                with open(repo.root / f, "rb") as fh:
+                    head = fh.read(300).decode("utf-8", "replace")
+            except OSError:
+                continue
+            if CHECKER_HEAD in head:
+                return f
+    return None
+
+
 def _me(root):
-    """How a command in this repo names its copy of this file."""
-    rel = relative(str(Path(__file__).resolve()), root)
-    if not rel or {"site-packages", *SKIP_DIRS} & set(rel.split("/")):
-        return "scripts/seams_check.py"  # run from the installed package, not from the repo's copy
-    return shlex.quote(rel)
+    """How a command in this repo names its copy of this file. Never raises: a hook uses it."""
+    try:
+        rel = relative(str(Path(__file__).resolve()), root)
+        if rel and not {"site-packages", *SKIP_DIRS} & set(rel.split("/")):
+            return shlex.quote(rel)
+        found = find_copy(root)  # run from the installed package, not from the repo's copy
+        return shlex.quote(found) if found else "scripts/seams_check.py"
+    except Exception:
+        return "scripts/seams_check.py"
 
 
 def _feeds_notes(path):
@@ -1143,11 +1196,11 @@ def _block(entries, prims=None):
     for sid in sorted(by_seam):
         seam, here = by_seam[sid]
         others = [c["path"] for c in seam["copies"] if c["path"] not in here]
-        also = f" Elsewhere: {', '.join(f'`{o}`' for o in others)}." if others else ""
-        prim = (f" Primitive: {prims[sid]['name']} (`{'`, `'.join(prims[sid]['code'])}`), reuse it."
-                if prims and sid in prims else "")
+        also = f" Elsewhere: {', '.join(_md_path(o) for o in others)}." if others else ""
+        prim = (f" Primitive: {_md_text(prims[sid]['name'])} ({', '.join(_md_path(c) for c in prims[sid]['code'])}),"
+                " reuse it." if prims and sid in prims else "")
         lines.append(f"- **{sid}** ({seam['risk']}): {seam['must_agree']} "
-                     f"Here: {', '.join(f'`{h}`' for h in sorted(here))}.{also}{prim}")
+                     f"Here: {', '.join(_md_path(h) for h in sorted(here))}.{also}{prim}")
     lines.append(BLOCK_END)
     return "\n".join(lines)
 
@@ -1208,21 +1261,30 @@ def _ignored_among(root, rels):
         ask.setdefault("/".join(parts[:link]), []).append(rel)
     if not ask:
         return set()
-    try:
-        run = subprocess.run(["git", "-c", "safe.bareRepository=explicit", "-c", "core.fsmonitor=false", "-C", str(root),
-                              "check-ignore", "-z", "--stdin"],
-                             input=b"".join(os.fsencode(a) + b"\0" for a in ask), capture_output=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired, UnicodeEncodeError):
-        return set()
-    return {rel for a in run.stdout.split(b"\0") if a for rel in ask.get(os.fsdecode(a), [])}
+
+    def check_ignore(paths):
+        """git's answer for `paths`, or None when git stopped before it judged them all."""
+        try:
+            run = subprocess.run(["git", "-c", "safe.bareRepository=explicit", "-c", "core.fsmonitor=false", "-C",
+                                  str(root), "check-ignore", "-z", "--stdin"],
+                                 input=b"".join(os.fsencode(a) + b"\0" for a in paths), capture_output=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired, UnicodeEncodeError):
+            return None
+        return run.stdout if run.returncode in (0, 1) else None  # 1: none of them is ignored
+
+    said = check_ignore(ask)
+    if said is None:  # git stops the whole run at one path it cannot judge, such as one in a submodule
+        said = b"".join(check_ignore([a]) or b"" for a in ask)
+    return {rel for a in said.split(b"\0") if a for rel in ask.get(os.fsdecode(a), [])}
 
 
 def _ignored(root, rel):
     return bool(_ignored_among(root, [rel]))
 
 
-def plan_notes(data, root, repo=None):
+def plan_notes(data, root, repo=None, links=True):
     """({repo-relative path: text, or None to delete}, {path: error}, [warnings]) for the notes modes in `data`.
+    `links` is False for a registry that is not the root's own: the root's primitives map does not name its seams.
 
     Only files whose content must change are listed, with the line endings the file
     already uses. A file is never written through a link, never rewritten when it is
@@ -1232,7 +1294,7 @@ def plan_notes(data, root, repo=None):
     repo = repo or Repo(root)
     files = set(repo.files())
     want, errors, warnings = {}, {}, []
-    prims = primitives_for(root)
+    prims = primitives_for(root) if links else {}
 
     def current(rel):
         """(LF text, raw bytes) of a file, ("", None) when absent. Raises UnicodeDecodeError."""
@@ -1662,7 +1724,7 @@ def main(argv=None):
             print(f"seams: seams.json has no \"notes\" setting. Add {_notes_mode_hint(root)}.",
                   file=sys.stderr)
             return 2
-        want, errors, warnings = plan_notes(data, root)
+        want, errors, warnings = plan_notes(data, root, links=links)
         for w in warnings:
             print(f"seams: warning: {w}", file=sys.stderr)
         for e in errors.values():
@@ -1683,7 +1745,7 @@ def main(argv=None):
                   file=sys.stderr)
             return 2
         found = about(data, args.about)
-        prims = primitives_for(root)
+        prims = primitives_for(root) if links else {}
         for seam in found:
             print(describe(seam, [c["path"] for c in seam["copies"]], [], label="copies", prims=prims))
             print()
@@ -1712,7 +1774,7 @@ def main(argv=None):
         changed = sorted({r for r in (relative(f, root) for f in raw) if r})
         found = lookup(data, changed)
         partial = [(s, h, r) for s, h, r in found if r]
-        prims = primitives_for(root)
+        prims = primitives_for(root) if links else {}
         if args.markdown:
             me = relative(__file__, Path.cwd()) or "scripts/seams_check.py"
             rerun = f"python3 {me} " + (f"--diff {args.diff}" if args.diff else

@@ -55,7 +55,7 @@ SCHEMA_DUMP = re.compile(r"(?:^|/)db/(?:schema\.rb|structure\.sql)$")
 OWN_FILES = {check.REGISTRY, "seams.baseline.json", check.SETTINGS, check.PRIMITIVES}
 # Note files come from the checker's own table, so a new notes mode is skipped here too.
 OWN_PARTS = ("/.seams-scan/",) + tuple(f"/{folder}/{prefix}" for folder, prefix, _ in check.NOTE_FILES.values())
-CHECKER_HEAD = '"""Check a repo\'s seams registry (seams.json) against the repo.'
+CHECKER_HEAD = check.CHECKER_HEAD
 
 
 def is_own(path, head=""):

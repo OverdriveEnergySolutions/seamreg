@@ -200,7 +200,8 @@ def write_packets(registry_path, root, out, batch=BATCH, ids=None):
         old.unlink()
     (base / "brief.md").write_text(BRIEF.read_text(encoding="utf-8"), encoding="utf-8")
     seams = sorted(data["seams"], key=lambda s: s["id"])
-    repo, prims, paths = check.Repo(root), check.primitives_for(root), []
+    # The map belongs to the root's own registry: its seam ids mean nothing in another one.
+    repo, prims, paths = check.Repo(root), check.primitives_for(root) if own else {}, []
     for i in range(0, len(seams), batch):
         name = f"{PREFIX}{last + i // batch + 1:02d}"
         rows = [f"# Verdict packet {name}", "",

@@ -61,8 +61,14 @@ def test_the_check_names_each_problem(tmp_path, capsys):
     assert "docs 'docs/x.md' does not exist" in found
     assert "id used twice" in found
     assert "seam 'nope' is not in seams.json" in found
-    assert "seam 'statuses' already belongs to primitive 'order-status'" in found
+    assert "seam 'statuses' already belongs to primitive 'order-status'" in found  # two entries, one id
     assert check.main(["--root", str(root)]) == 1
+
+
+def test_a_seam_listed_twice_in_one_primitive_says_so(tmp_path):
+    root = repo(tmp_path, [prim(seams=["statuses", "statuses"])])
+    found = "\n".join(errors(root))
+    assert "seam 'statuses' is listed twice" in found and "already belongs" not in found
 
 
 def test_a_bad_file_fails_the_check_but_never_the_hook(tmp_path, capsys):
@@ -384,3 +390,95 @@ def test_a_verdict_run_stops_on_a_broken_map(tmp_path, capsys):
     assert cli.main(["verdict", "--root", str(root)]) == 2
     assert "unknown field 'usage'" in capsys.readouterr().err
     assert not (root / ".seams-scan").exists()
+
+
+# From the review of phase 2.
+
+def test_a_submodule_stays_in_the_check_and_a_worktree_does_not(tmp_path):
+    # As git lays them out (checked with real git): only a linked worktree's git folder holds `commondir`.
+    root = tmp_path / "repo"
+    for folder, text in (("lib", "gitdir: ../.git/worktrees/wt/modules/lib\n"),  # a submodule, in a repo that is a worktree
+                         ("vendor/worktrees/lib", "gitdir: ../../../.git/modules/vendor/worktrees/lib\n"),
+                         ("wt", f"gitdir: {root}/.git/worktrees/wt\n")):  # another worktree
+        (root / folder).mkdir(parents=True)
+        (root / folder / "x.py").write_text("x\n")
+        (root / folder / ".git").write_text(text)
+    (root / ".git/worktrees/wt/modules/lib").mkdir(parents=True)
+    (root / ".git/worktrees/wt/commondir").write_text("../..\n")
+    r = check.Repo(root)
+    assert {"lib/x.py", "vendor/worktrees/lib/x.py"} <= set(r.files()) and "wt/x.py" not in r.files()
+    assert r.resolve("lib/*.py")[1] is None
+    assert r.holds_a_file("lib") and not r.holds_a_file("wt") and not r.holds_a_file("wt/sub")
+
+
+@pytest.mark.parametrize("segs, match", [(["app", "[user-id]", "page.tsx"], True), (["app", "u", "page.tsx"], False),
+                                         (["app", "d", "page.tsx"], False)])
+def test_a_class_that_runs_backward_is_a_name_on_every_python(segs, match):
+    assert check._glob_match(["app", "[user-id]", "*"], segs) is match
+
+
+def test_a_class_that_runs_forward_is_still_a_class():
+    assert check._glob_match(["app", "[a-c]", "*"], ["app", "b", "page.tsx"])
+    assert check._glob_match(["app", "[!a-c]", "*"], ["app", "d", "page.tsx"])
+
+
+def test_the_map_is_left_out_for_a_registry_that_is_not_the_roots(tmp_path, capsys):
+    from seams import verdict
+    root = repo(tmp_path, [prim()])
+    (root / "other.json").write_text((root / "seams.json").read_text())
+    for reg, named in ((root / "seams.json", True), (root / "other.json", False)):
+        assert check.main(["--root", str(root), "--registry", str(reg), "--about", "statuses"]) == 0
+        assert ("OrderStatus" in capsys.readouterr().out) is named
+        assert check.main(["--root", str(root), "--registry", str(reg), "--changed", "app/a.py"]) in (0, 1)
+        assert ("OrderStatus" in capsys.readouterr().out) is named
+        paths, _ = verdict.write_packets(reg, root, tmp_path / ("out-" + reg.stem), 10)
+        assert ("OrderStatus" in "".join(p.read_text() for p in paths)) is named
+    set_notes(root, "claude-md")
+    data = json.loads((root / "seams.json").read_text())
+    for links, named in ((True, True), (False, False)):
+        want, _, _ = check.plan_notes(data, root, links=links)
+        assert want and any("OrderStatus" in (t or "") for t in want.values()) is named
+    (root / "other.json").write_text(json.dumps(data))
+    for reg, named in ((root / "other.json", False), (root / "seams.json", True)):
+        assert check.main(["--root", str(root), "--registry", str(reg), "--notes"]) == 0, capsys.readouterr().out
+        assert ("OrderStatus" in "".join(f.read_text() for f in root.rglob("CLAUDE.md"))) is named
+
+
+def test_a_path_git_refuses_does_not_hide_the_ignored_ones(tmp_path):
+    root = git_repo(tmp_path / "repo")
+    (root / ".gitignore").write_text("local.md\n")
+    (root / "local.md").write_text("mine\n")
+    # git stops the whole run at a path it cannot judge, such as one in a submodule or outside the repo.
+    assert check._ignored_among(root, ["../outside.md", "local.md"]) == {"local.md"}
+    assert check._ignored_among(root, ["local.md", "../outside.md"]) == {"local.md"}
+
+
+def test_the_name_of_the_checker_never_raises_and_finds_a_moved_copy(tmp_path, monkeypatch):
+    root = repo(tmp_path)
+    body = Path(check.__file__).read_text()
+    monkeypatch.setattr(check, "__file__", "/usr/lib/python3/site-packages/seams/check.py")
+    assert check._me(root) == "scripts/seams_check.py"  # no copy anywhere: the usual place
+    (root / "tools").mkdir()
+    (root / "tools/x.py").write_text(body)
+    assert check._me(root) == "tools/x.py"
+
+    def boom(*a):
+        raise RuntimeError("Symlink loop")
+    monkeypatch.setattr(check, "relative", boom)
+    assert check._me(root) == "scripts/seams_check.py"
+
+
+def test_a_backtick_in_a_path_gets_a_longer_fence_in_the_block():
+    s = seam("statuses", paths=("lib/`odd`.py", "app/b.py"))
+    block = check._block([("app/b.py", s)], {"statuses": prim(code=["lib/`odd`.py"])})
+    assert block.count("``lib/`odd`.py``") == 2  # elsewhere, and the primitive
+
+
+def test_init_names_a_checker_path_it_cannot_read_as_a_checker(tmp_path, capsys):
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools/x.py").write_bytes("caf\xe9 = 1\n".encode("latin-1"))
+    assert cli.main(["init", "--root", str(tmp_path), "--checker", "tools/x.py"]) == 1
+    assert "is not checker" in capsys.readouterr().err
+    (tmp_path / "tools/dir.py").mkdir()
+    assert cli.main(["init", "--root", str(tmp_path), "--checker", "tools/dir.py"]) == 2
+    assert "is a folder, not a file" in capsys.readouterr().err

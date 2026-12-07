@@ -101,24 +101,16 @@ def _version_key(version):
 
 def _checker_copy(root):
     """The repo-relative path of the repo's copy of the checker, or None. `seams init --checker` can put it anywhere."""
-    if (Path(root) / DEFAULT_CHECKER).is_file():
-        return DEFAULT_CHECKER
-    from seams.scan.inventory import CHECKER_HEAD
-    repo = checker.Repo(root)
-    for f in repo.files():
-        if f.endswith(".py"):
-            try:
-                with open(repo.root / f, "rb") as fh:
-                    head = fh.read(300).decode("utf-8", "replace")
-            except OSError:
-                continue
-            if CHECKER_HEAD in head:
-                return f
-    return None
+    return checker.find_copy(root)
 
 
 def _checker_version(path):
-    m = re.search(r'^__version__ = "([^"]+)"', path.read_text(encoding="utf-8"), re.M)
+    """The version a copy of the checker states, or None for a file that is not one or cannot be read."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    m = re.search(r'^__version__ = "([^"]+)"', text, re.M)
     return m.group(1) if m else None
 
 
@@ -130,6 +122,9 @@ def cmd_init(args):
         return 2
     dest = root / args.checker
     body = Path(checker.__file__).read_bytes()
+    if dest.exists() and not dest.is_file():
+        print(f"seams: --checker '{args.checker}' is a folder, not a file. Nothing changed.", file=sys.stderr)
+        return 2
 
     found = _checker_version(dest) if dest.exists() else None
     if _version_key(found) > _version_key(checker.__version__):
