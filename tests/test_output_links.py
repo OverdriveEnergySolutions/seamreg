@@ -185,6 +185,8 @@ def test_a_package_may_share_the_registry_at_the_top_of_its_repo(repo, capsys):
     (root / "pkg/seams.json").symlink_to("../seams.json")
     (root / ".git").mkdir()
     for command in (["scan"], ["rerate"], ["rerate", "--collect"], ["verify"], ["verify", "--collect"]):
+        if "--collect" in command:  # what an agent would write
+            (root / "pkg/.seams-scan" / command[0] / "results/agent.json").write_text("[]")
         assert cli.main([*command, "--root", str(root / "pkg")]) == 0, capsys.readouterr().err
     # Only a file of the same name: another file in the repo is not a registry to overwrite.
     (root / "pkg/seams.json").unlink()
@@ -459,11 +461,12 @@ def test_a_default_folder_an_older_seams_marked_still_works(repo, capsys):
 
 
 @pytest.mark.parametrize("command", sorted(cli.ONLY_READ))
-def test_a_command_that_only_reads_writes_no_mark(repo, command):
+def test_a_command_that_only_reads_writes_no_mark(repo, capsys, command):
     root, _ = repo
     (root / ".seams-scan").mkdir()
     (root / ".seams-scan/looked-at.json").write_text("{}")
     cli.main([command, "--root", str(root)])
+    assert "stopped before" not in capsys.readouterr().err  # it ran
     assert not (root / ".seams-scan/.gitignore").exists()
 
 
@@ -491,7 +494,36 @@ def test_collect_with_no_results_says_so_and_changes_nothing(repo, tmp_path, cap
         assert "nothing to collect" in capsys.readouterr().err
         assert not os.listdir(out) if out.exists() else True
     assert not (tmp_path / "typo").exists()
+    (root / ".seams-scan" / step / "results").mkdir(parents=True)  # the agents have not written yet
+    assert cli.main([step, "--collect", "--root", str(root)]) == 2
+    assert "holds no results" in capsys.readouterr().err
     assert (root / "seams.json").read_bytes() == before
+
+
+def test_a_default_folder_that_is_a_file_gets_advice_without_out(repo, capsys):
+    root, _ = repo
+    (root / ".seams-scan").write_text("x\n")
+    assert cli.main(["scan", "--root", str(root)]) == 2
+    err = capsys.readouterr().err
+    assert "is a file, not a folder" in err and "leave --out off" not in err and "Move or remove" in err
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows drops '..' before it follows a link")
+def test_dot_dot_after_a_link_to_nothing_is_named(repo, tmp_path, monkeypatch, capsys):
+    root, _ = repo
+    (tmp_path / "here").mkdir()
+    (tmp_path / "here/dl").symlink_to(tmp_path / "nowhere/deep")
+    monkeypatch.chdir(tmp_path / "here")
+    assert cli.main(["scan", "--root", str(root), "--out", "dl/../x"]) == 2
+    assert "is a link to a folder that does not exist" in capsys.readouterr().err
+    assert not (tmp_path / "nowhere").exists()
+
+
+def test_a_trailing_tab_is_not_the_mark(tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / ".gitignore").write_bytes(MARK.replace(b"*\n", b"*\t\n"))  # git reads that as another pattern
+    assert not cli._marked(out)
 
 
 def test_a_root_that_is_a_file_is_not_an_out_problem(tmp_path, capsys):
@@ -755,7 +787,7 @@ def test_the_lines_the_refusal_names_make_a_mark(repo, tmp_path, capsys):
     (tmp_path / "x").mkdir()
     (tmp_path / "x/n.md").write_text("n\n")
     assert cli.main(["scan", "--root", str(root), "--out", str(tmp_path / "x")]) == 2
-    lines = re.findall(r"'([^']*)'", capsys.readouterr().err.split("two lines:")[1])
+    lines = re.findall(r"'([^']*)'", capsys.readouterr().err.split("these lines:")[1])
     (tmp_path / "x/.gitignore").write_text("\n".join(lines) + "\n")
     assert cli._marked(tmp_path / "x")
     assert cli.main(["scan", "--root", str(root), "--out", str(tmp_path / "x")]) == 0
@@ -768,10 +800,14 @@ def test_an_upgraded_folder_with_the_old_mark_is_told_to_replace_it(repo, tmp_pa
     (out / "leads.json").write_text("{}")
     (out / ".gitignore").write_text("*\n")  # what scan wrote before
     assert cli.main(["scan", "--root", str(root), "--out", str(out)]) == 2
-    assert "replace that file with a UTF-8 text file of exactly these two lines" in capsys.readouterr().err
+    assert "replace that file, as a UTF-8 text file of exactly these lines" in capsys.readouterr().err
     for command in sorted(cli.ONLY_READ):  # a command that only reads may still read it
         cli.main([command, "--root", str(root), "--out", str(out)])
-        assert "did not make" not in capsys.readouterr().err
+        assert "stopped before" not in capsys.readouterr().err  # it ran
+    (out / ".gitignore").unlink()  # the oldest seams wrote none
+    assert cli.main(["scan", "--root", str(root), "--out", str(out)]) == 2
+    err = capsys.readouterr().err
+    assert "add one there, as a UTF-8 text file" in err and "replace" not in err
 
 
 def test_a_default_folder_that_is_a_link_does_not_make_its_target_seams_own(repo, tmp_path, capsys):

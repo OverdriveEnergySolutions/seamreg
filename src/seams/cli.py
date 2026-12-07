@@ -307,12 +307,13 @@ def cmd_rerate(args):
 
 
 def _no_results(out, step):
-    """True, after a message, when --collect has no results folder to read: a typo in --out, or a step
-    that was not run. Without this, collect would report 0 results as a success and write the registry."""
+    """True, after a message, when --collect has no results to read: a typo in --out, a step that was not
+    run, or agents that have not written yet. Without this, collect would report 0 results as a success
+    and write the registry."""
     folder = Path(out) / step / "results"
-    if folder.is_dir():
+    if folder.is_dir() and any(folder.glob("*.json")):
         return False
-    print(f"seams: {folder} does not exist, so there is nothing to collect, and seams changed nothing. "
+    print(f"seams: {folder} holds no results, so there is nothing to collect, and seams changed nothing. "
           f"Check --out, or run `seams {step}` and its agents first.", file=sys.stderr)
     return True
 
@@ -521,7 +522,7 @@ def _mark_lines(text):
     """The lines of a .gitignore as git reads them: no BOM, no line-ending or trailing spaces, no blank lines."""
     if text.startswith(b"\xef\xbb\xbf"):
         text = text[3:]
-    return [line.rstrip() for line in text.splitlines() if line.strip()]
+    return [line for line in (raw.rstrip(b" ") for raw in text.splitlines()) if line]
 
 
 def _marked(out):
@@ -576,6 +577,8 @@ def _first_stop(target):
     here = Path(path.anchor) if path.anchor else Path.cwd()
     for part in path.parts[1:] if path.anchor else path.parts:
         if part == "..":
+            if os.path.islink(here) and not os.path.exists(here):
+                return here  # the system cannot go up from a link to nothing
             here = Path(os.path.realpath(here)).parent
             continue
         step = here / part
@@ -618,9 +621,12 @@ def out_problem(args):
     if ".git" in (part.casefold() for part in parts):
         return f"{args.out} is in git's own folder"
     if not _ours(out, args):
-        return (f"{args.out} holds files that seams did not make. If seams made that folder, an older seams "
-                f"wrote a .gitignore of a lone *: replace that file with a UTF-8 text file of exactly these two lines: "
-                f"{_say_mark()}")
+        if os.path.lexists(out / ".gitignore"):
+            how = "an older seams wrote a .gitignore of a lone *: replace that file"
+        else:
+            how = "the oldest seams wrote no .gitignore: add one there"
+        return (f"{args.out} holds files that seams did not make. If seams made that folder, {how}, as a UTF-8 "
+                f"text file of exactly these lines: {_say_mark()}")
     return None
 
 
@@ -1180,8 +1186,9 @@ def main(argv=None):
     problem = out_problem(args)
     if problem:
         why = "" if args.command in ONLY_READ else " seams writes a .gitignore and clears folders in its output folder."
-        print(f"seams: {problem}.{why} It stopped before it changed anything. Pass a new or empty folder with "
-              "--out, or leave --out off.", file=sys.stderr)
+        fix = ("Pass a new or empty folder with --out, or leave --out off." if args.out else
+               "Move or remove what it names, or pass a new or empty folder with --out.")
+        print(f"seams: {problem}.{why} It stopped before it changed anything. {fix}", file=sys.stderr)
         return 2
     problem = link_problem(args)
     if problem:
