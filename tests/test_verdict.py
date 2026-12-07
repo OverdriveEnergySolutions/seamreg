@@ -118,6 +118,8 @@ def rate(root, reason, *flags):
         text = p.read_text()
         ids = [line.split("`")[1] for line in text.splitlines() if line.startswith("### ")]
         target = text.split("Output file: `")[1].split("`")[0]
+        if os.path.exists(target):
+            continue  # an earlier run's packet, which its rater already answered
         with open(target, "x") as fh:  # "x": a packet must never name a file that exists
             json.dump([{"id": i, "verdict": "guard", "reason": reason} for i in ids], fh)
 
@@ -183,6 +185,7 @@ def test_the_hint_repeats_the_folders_and_gives_the_cost(tmp_path, capsys):
     text = capsys.readouterr().out
     assert f"seams verdict --collect --root {root} --out '{out}'`" in text
     assert "about $0.50 for 20 seam(s)" in text
+    assert f"measured on {verdict.COST_RUN}" in text  # the repos and runs, as CLAUDE.md asks of a cost claim
 
 
 def test_git_ignores_the_packets_without_a_scan(tmp_path):
@@ -336,3 +339,56 @@ def test_brief_example_matches_what_collect_accepts():
     assert set(by_verdict) == set(verdict.VERDICTS)
     assert set(by_verdict["collapse"]) == set(verdict.FIELDS)
     assert set(by_verdict["guard"]) == set(verdict.GUARD_FIELDS)
+
+
+# From the review of #5.
+
+def test_when_git_cannot_answer_no_rater_starts(tmp_path, capsys):
+    root = repo(tmp_path, [seam(1)])
+    (root / ".git").write_text("gitdir: /nowhere\n")
+    assert cli.main(["verdict", "--root", str(root)]) == 2
+    err = capsys.readouterr().err
+    assert "git could not say" in err and "No rater has started" in err
+    assert not (root / ".seams-scan/verdict/packets").exists()
+
+
+def test_a_folder_or_a_spaced_path_is_not_a_target(tmp_path):
+    root = repo(tmp_path, [seam(i) for i in range(1, 6)])
+    (root / "src").mkdir()
+    (root / "src/x.py").write_text("x\n")
+    cli.main(["verdict", "--root", str(root)])
+    (root / ".seams-scan/verdict/results/vd-01.json").write_text(json.dumps([
+        collapse("s1", target="src/"), collapse("s2", target="src"), collapse("s3", touches=["x.py/"]),
+        collapse("s4", target=" a.py"), collapse("s5")]))
+    assert cli.main(["verdict", "--root", str(root), "--collect"]) == 0
+    doc = json.loads((root / ".seams-scan/verdict/verdicts.json").read_text())
+    assert [r["id"] for r in doc["verdicts"]] == ["s5"]
+    report = (root / ".seams-scan/verdict/verdict-report.md").read_text()
+    assert "is a folder, not a file" in report and "starts or ends with a space" in report
+    assert "'x.py/' is not in plain form" in report
+
+
+def test_collect_before_any_rater_wrote_is_not_a_success(tmp_path, capsys):
+    root = repo(tmp_path, [seam(1)])
+    assert cli.main(["verdict", "--root", str(root)]) == 0
+    assert cli.main(["verdict", "--root", str(root), "--collect"]) == 2
+    assert "holds no results" in capsys.readouterr().err
+    assert not (root / ".seams-scan/verdict/verdicts.json").exists()
+
+
+def test_a_new_run_leaves_the_packets_a_rater_may_still_read(tmp_path, capsys):
+    root = repo(tmp_path, [seam(i) for i in range(1, 4)])
+    assert cli.main(["verdict", "--root", str(root)]) == 0
+    assert "vd-01.md" in capsys.readouterr().out
+    assert cli.main(["verdict", "--root", str(root), "--ids", "s2"]) == 0
+    assert "new verdict packet(s)" in capsys.readouterr().out
+    assert sorted(p.name for p in (root / ".seams-scan/verdict/packets").glob("*.md")) == ["vd-01.md", "vd-02.md"]
+
+
+def test_the_docs_state_the_verdict_cost_the_code_uses():
+    from pathlib import Path
+    lines = (Path(__file__).parent.parent / "docs/passes.md").read_text(encoding="utf-8").splitlines()
+    row = next(line for line in lines if line.startswith("| Verdict, per seam |"))
+    assert f"about ${verdict.COST}" in row and verdict.COST_RUN in row and f"{verdict.BATCH} seams per agent" in row
+    assert f"{verdict.BATCH} seams per agent" in next(line for line in lines if line.startswith("| Verdict |"))
+    assert cli.build_parser().parse_args(["verdict"]).batch == verdict.BATCH

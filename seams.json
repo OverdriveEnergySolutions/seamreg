@@ -420,6 +420,31 @@
         }
       ],
       "risk": "medium"
+    },
+    {
+      "id": "verdict-cost",
+      "title": "Verdict pass cost and batch: code and docs",
+      "kind": "mirror",
+      "must_agree": "The verdict pass's cost per seam, the run it was measured on, and the seams per packet are the same in the code and in docs/passes.md.",
+      "copies": [
+        {
+          "path": "src/seams/verdict.py",
+          "symbol": "COST = "
+        },
+        {
+          "path": "docs/passes.md",
+          "symbol": "| Verdict, per seam |"
+        }
+      ],
+      "consequence": "A new measurement updates one copy, so the cost seams verdict prints and the cost the docs state disagree.",
+      "ties": [
+        {
+          "path": "tests/test_verdict.py",
+          "test": "test_the_docs_state_the_verdict_cost_the_code_uses",
+          "covers": "all"
+        }
+      ],
+      "risk": "low"
     }
   ]
 }

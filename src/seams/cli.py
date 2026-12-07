@@ -352,6 +352,8 @@ def cmd_verdict(args):
         return 2
     try:
         if args.collect:
+            if _no_results(out, "verdict"):
+                return 2
             lines, counts = verdict.collect(reg, args.root, out)
             report = out / "verdict" / "verdict-report.md"
             verdict._write(report, "# Verdict report\n\n" + "\n".join(lines) + "\n")
@@ -366,10 +368,11 @@ def cmd_verdict(args):
         return 2
     again = "".join(f" --{k} {shlex.quote(v)}" for k, v in (("root", args.root if args.root != "." else None),
                                                            ("out", args.out), ("registry", args.registry)) if v)
-    print(f"{len(paths)} verdict packet(s) in {out / 'verdict' / 'packets'}. Start one seam-verdict-rater agent per "
-          f"packet, then run `seams verdict --collect{again}`.")
-    print(f"Cost: about ${n * verdict.COST:.2f} for {n} seam(s) with Opus at medium effort (measured on 265 seams in "
-          "three repos, $6.62).")
+    which = (f"{paths[0].name}" if len(paths) == 1 else f"{paths[0].name} to {paths[-1].name}") if paths else "none"
+    print(f"{len(paths)} new verdict packet(s) in {out / 'verdict' / 'packets'}: {which}. Start one seam-verdict-rater "
+          f"agent for each new packet, then run `seams verdict --collect{again}`.")
+    print(f"Cost: about ${n * verdict.COST:.2f} for {n} seam(s) with Opus at medium effort (measured on "
+          f"{verdict.COST_RUN}).")
     return 0
 
 
@@ -1153,7 +1156,8 @@ def build_parser():
     p.add_argument("--out", help="the scan's output folder (default: <root>/.seams-scan)")
     p.add_argument("--registry", help="registry to read (default: <root>/seams.json). It is never changed")
     p.add_argument("--ids", help="give verdicts for these seam ids only, comma-separated")
-    p.add_argument("--batch", type=int, default=15, help="seams per packet (default 15)")
+    from seams.verdict import BATCH
+    p.add_argument("--batch", type=int, default=BATCH, help=f"seams per packet (default {BATCH})")
     p.add_argument("--collect", action="store_true", help="check the agents' verdicts and write verdicts.json")
     p.set_defaults(func=cmd_verdict)
 
