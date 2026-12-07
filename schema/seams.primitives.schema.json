@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Primitives map",
+  "description": "The building blocks other code should reuse, and the seams whose knowledge each one holds. Agents read it before they build, so they extend what exists instead of adding a copy.",
+  "type": "object",
+  "required": [
+    "primitives_version",
+    "primitives"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "primitives_version": {
+      "const": 1
+    },
+    "primitives": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "summary",
+          "code"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+            "description": "Stable kebab-case slug. Do not rename it: other tools key on it."
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "description": "One or two sentences: what it holds, so an agent knows to extend it instead of writing another."
+          },
+          "code": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Repo-relative files, folders or globs that hold it. Prefer a folder or a glob to a long list of files."
+          },
+          "use": {
+            "type": "string",
+            "minLength": 1,
+            "description": "How other code uses it, such as an import line."
+          },
+          "docs": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Repo-relative paths of docs that explain it, not URLs."
+          },
+          "seams": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+            },
+            "description": "Ids of seams in seams.json whose knowledge this primitive holds, or should hold. An answer about one of these seams names this primitive."
+          }
+        }
+      }
+    }
+  }
+}

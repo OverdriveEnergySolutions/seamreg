@@ -95,8 +95,22 @@ def _claude_ignored(root):
     return checker._ignored(root, ".claude/settings.json")
 
 
+def _version_key(version):
+    return tuple(int(n) for n in re.findall(r"\d+", version or "")[:3])
+
+
+def _checker_copy(root):
+    """The repo-relative path of the repo's copy of the checker, or None. `seams init --checker` can put it anywhere."""
+    return checker.find_copy(root)
+
+
 def _checker_version(path):
-    m = re.search(r'^__version__ = "([^"]+)"', path.read_text(encoding="utf-8"), re.M)
+    """The version a copy of the checker states, or None for a file that is not one or cannot be read."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    m = re.search(r'^__version__ = "([^"]+)"', text, re.M)
     return m.group(1) if m else None
 
 
@@ -108,7 +122,15 @@ def cmd_init(args):
         return 2
     dest = root / args.checker
     body = Path(checker.__file__).read_bytes()
+    if dest.exists() and not dest.is_file():
+        print(f"seams: --checker '{args.checker}' is a folder, not a file. Nothing changed.", file=sys.stderr)
+        return 2
 
+    found = _checker_version(dest) if dest.exists() else None
+    if _version_key(found) > _version_key(checker.__version__):
+        print(f"seams: {args.checker} is checker {found}, and this tool is older ({checker.__version__}). "
+              "Nothing changed. Update the seams tool instead.", file=sys.stderr)
+        return 1
     if dest.exists() and dest.read_bytes() != body and not args.upgrade:
         print(f"seams: {args.checker} exists and is not checker {checker.__version__} "
               f"(it is {_checker_version(dest) or 'unknown'}). "
@@ -130,14 +152,23 @@ def cmd_init(args):
     return 0
 
 
-def cmd_check(args):
-    copy = Path(args.root) / args.checker
+def _warn_other_version(root, rel, notes=False):
+    """Say so when the repo's copy of the checker is not this version: CI runs the copy."""
+    copy = Path(root) / rel
     if copy.is_file():
         found = _checker_version(copy)
         if found != checker.__version__:
-            print(f"seams: warning: {args.checker} is checker {found or 'unknown'}, "
-                  f"this tool is {checker.__version__}. CI runs the copy. "
-                  "Run `seams init --upgrade` to match them.", file=sys.stderr)
+            where = "" if rel == DEFAULT_CHECKER else f" --checker {shlex.quote(rel)}"
+            fix = ("Update the seams tool: it is older than the copy."
+                   if _version_key(found) > _version_key(checker.__version__) else
+                   f"Run `seams init --upgrade{where}` to match them.")
+            print(f"seams: warning: {rel} is checker {found or 'unknown'}, "
+                  f"this tool is {checker.__version__}. CI runs the copy"
+                  f"{', and it may call the notes this writes out of date' if notes else ''}. {fix}", file=sys.stderr)
+
+
+def cmd_check(args):
+    _warn_other_version(args.root, args.checker)
     passthrough = ["--root", args.root]
     if args.registry:
         passthrough += ["--registry", args.registry]
@@ -157,11 +188,15 @@ def cmd_check(args):
 
 
 def cmd_notes(args):
+    copy = _checker_copy(args.root)
+    if copy:
+        _warn_other_version(args.root, copy, notes=True)
     return checker.main(["--root", args.root, "--notes"])
 
 
 def cmd_schema(args):
-    schema = checker.SETTINGS_SCHEMA if args.settings else checker.SCHEMA
+    schema = (checker.SETTINGS_SCHEMA if args.settings else
+              checker.PRIMITIVES_SCHEMA if args.primitives else checker.SCHEMA)
     text = json.dumps(schema, indent=2) + "\n"
     if args.write:
         Path(args.write).write_text(text, encoding="utf-8")
@@ -1222,8 +1257,11 @@ def build_parser():
     p.set_defaults(func=cmd_baseline)
 
     p = sub.add_parser("schema", help="print the registry JSON Schema")
-    p.add_argument("--settings", action="store_true",
-                   help="print the schema of seams.settings.json, the saved preset, instead")
+    which = p.add_mutually_exclusive_group()
+    which.add_argument("--settings", action="store_true",
+                       help="print the schema of seams.settings.json, the saved preset, instead")
+    which.add_argument("--primitives", action="store_true",
+                       help="print the schema of seams.primitives.json, the map of the repo's primitives, instead")
     p.add_argument("--write", metavar="PATH", help="write it to PATH instead")
     p.set_defaults(func=cmd_schema)
     return ap

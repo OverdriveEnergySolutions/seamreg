@@ -17,6 +17,8 @@ reads only the records under In force.
 - [0002](0002-python-3-9-floor.md): Python 3.9 is the lowest version.
 - [0003](0003-two-presets.md): two presets, with model and effort enforced and
   spend recorded, not capped.
+- [0004](0004-primitives-file.md): primitives live in their own JSON file, so
+  the registry schema does not change.
 
 ## Superseded
 

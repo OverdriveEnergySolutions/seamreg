@@ -16,10 +16,17 @@ This check fails when:
 A pass proves that every listed copy and tie still exists. It cannot find a
 copy that nobody listed, so a pass never means the registry is complete.
 
+An optional seams.primitives.json beside seams.json maps the repo's primitives: the
+modules other code should reuse. A primitive can name the seams whose knowledge
+it holds. The check fails when that file breaks its schema, names a path that
+matches nothing, or names a seam that does not exist. The hooks, notes, lookups
+and pull request comment name the primitive when they name such a seam, so an
+agent reuses it instead of adding a copy.
+
 It also answers a second question for a change: which seams does it touch,
 and which of their copies did it leave alone? That lookup reads only
-seams.json and the list of changed files, never the whole tree, so it is fast
-enough for a hook on every edit.
+seams.json, seams.primitives.json and the list of changed files, never the whole
+tree, so it is fast enough for a hook on every edit.
 
 This file uses only the standard library and imports nothing from the seams
 package. `seams init` copies it into a repo unchanged, and CI runs that copy:
@@ -47,11 +54,12 @@ import subprocess
 import json
 import os
 import re
+import shlex
 import stat
 import sys
 from pathlib import Path
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 REGISTRY = "seams.json"
 SKIP_DIRS = {".git", ".hg", ".svn", "node_modules", ".venv", "venv", "__pycache__",
@@ -227,6 +235,135 @@ def settings_errors(root):
     return errors
 
 
+# --- the primitives map ---------------------------------------------------
+# seams.primitives.json is optional, and a separate file, so a repo whose copy of this checker is older
+# never sees it (docs/decisions/0004-primitives-file.md). A primitive is a module, component or data
+# definition that other code imports. Its `seams` are the seams whose knowledge it holds, or should.
+
+PRIMITIVES = "seams.primitives.json"
+_SLUG = "^[a-z0-9]+(-[a-z0-9]+)*$"
+
+PRIMITIVES_SCHEMA = {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "Primitives map",
+    "description": "The building blocks other code should reuse, and the seams whose knowledge each one holds. "
+                   "Agents read it before they build, so they extend what exists instead of adding a copy.",
+    "type": "object",
+    "required": ["primitives_version", "primitives"],
+    "additionalProperties": False,
+    "properties": {
+        "primitives_version": {"const": 1},
+        "primitives": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["id", "name", "summary", "code"],
+                "additionalProperties": False,
+                "properties": {
+                    "id": {"type": "string", "pattern": _SLUG,
+                           "description": "Stable kebab-case slug. Do not rename it: other tools key on it."},
+                    "name": _TEXT,
+                    "summary": {**_TEXT, "description": "One or two sentences: what it holds, so an agent "
+                                "knows to extend it instead of writing another."},
+                    "code": {"type": "array", "minItems": 1, "items": _TEXT,
+                             "description": "Repo-relative files, folders or globs that hold it. Prefer a "
+                             "folder or a glob to a long list of files."},
+                    "use": {**_TEXT, "description": "How other code uses it, such as an import line."},
+                    "docs": {"type": "array", "items": _TEXT, "description": "Repo-relative paths of docs that explain it, not URLs."},
+                    "seams": {"type": "array", "items": {"type": "string", "pattern": _SLUG},
+                              "description": "Ids of seams in seams.json whose knowledge this primitive holds, "
+                              "or should hold. An answer about one of these seams names this primitive."},
+                },
+            },
+        },
+    },
+}
+
+
+def _load_primitives(root):
+    """(data, [errors]) for <root>/seams.primitives.json. (None, []) when there is no file."""
+    path = Path(root) / PRIMITIVES
+    if not path.is_file():
+        return None, []
+    try:
+        data = load(path)
+    except json.JSONDecodeError as e:
+        return None, [f"{PRIMITIVES}: not valid JSON at line {e.lineno}, column {e.colno}: {e.msg}"]
+    except DuplicateKey as e:
+        return None, [f"{PRIMITIVES}: {e}"]
+    except UnicodeDecodeError:
+        return None, [f"{PRIMITIVES}: not UTF-8 text. Save it as UTF-8."]
+    except RecursionError:
+        return None, [f"{PRIMITIVES}: nested too deeply to read"]
+    except OSError as e:
+        return None, [f"{PRIMITIVES}: cannot be read: {e.strerror}"]
+    errors = []
+    validate(data, PRIMITIVES_SCHEMA, PRIMITIVES, errors)
+    return (None if errors else data), errors
+
+
+def primitives_errors(root, registry, repo=None, links=True):
+    """Problems with <root>/seams.primitives.json against the repo and `registry`. No file means no problems.
+    `links` False leaves out the seam ids: the map belongs to <root>/seams.json, not to another registry."""
+    data, errors = _load_primitives(root)
+    if data is None or validate_errors(registry):
+        return errors  # check() names what is wrong with a broken registry
+    repo = repo or Repo(root)
+    seam_ids = {s["id"] for s in registry["seams"]}
+    seen, owner = set(), {}
+    for p in data["primitives"]:
+        at = f"{PRIMITIVES}: primitive '{p['id']}'"
+        if p["id"] in seen:
+            errors.append(f"{at}: id used twice")
+        seen.add(p["id"])
+        for field in ("code", "docs"):
+            for path in p.get(field, []):
+                full = Path(root) / path
+                if not path_problem(path) and os.path.isdir(full) and repo.inside(full):
+                    # A folder is a fine home for a primitive, but not one that only a cache keeps on disk.
+                    skipped = next((part for part in path.split("/") if part in SKIP_DIRS), None)
+                    if skipped:
+                        errors.append(f"{at}: {field} '{path}' is in '{skipped}', a folder the check never reads")
+                    elif not repo.holds_a_file(path):
+                        errors.append(f"{at}: {field} '{path}' is a folder with no files")
+                    continue
+                files, problem = repo.resolve(path)
+                if problem:
+                    errors.append(f"{at}: {field} '{path}' {problem}")
+        for sid in p.get("seams", []) if links else []:
+            if sid not in seam_ids:
+                errors.append(f"{at}: seam '{sid}' is not in {REGISTRY}")
+            elif sid in owner and owner[sid][0] is p:  # by the entry, not its id: two entries can share an id
+                errors.append(f"{at}: seam '{sid}' is listed twice")
+            elif sid in owner:
+                errors.append(f"{at}: seam '{sid}' already belongs to primitive '{owner[sid][1]}'")
+            else:
+                owner[sid] = (p, p["id"])
+    return errors
+
+
+def primitives_for(root):
+    """{seam id: primitive} from <root>/seams.primitives.json. Empty when the file is missing or broken:
+    a hook must never fail because of it, and the plain check reports the problem."""
+    try:
+        data, _ = _load_primitives(root)
+    except Exception:
+        return {}
+    out = {}
+    for p in (data or {}).get("primitives", []):
+        for sid in p.get("seams", []):
+            out.setdefault(sid, p)
+    return out
+
+
+def primitive_text(p):
+    """One line that names a seam's primitive, and says the copies listed may not be all of them."""
+    use = p.get("use") or "import or call it instead of writing another copy"
+    return (f"primitive: {p['name']} ({', '.join(p['code'])}) is the one place meant to hold this. Use it: {use}. "
+            "The copies listed may not be all of them: search for other code that repeats this knowledge, "
+            "and point it at the primitive too.")
+
+
 SUPPORTED = {"$schema", "title", "description", "type", "required", "additionalProperties",
              "properties", "items", "enum", "const", "minLength", "minItems", "pattern", "anyOf"}
 
@@ -336,7 +473,45 @@ def _glob_match(parts, segs):
         return not segs
     if parts[0] == "**":
         return any(_glob_match(parts[1:], segs[i:]) for i in range(len(segs) + 1))
-    return bool(segs) and fnmatch.fnmatchcase(segs[0], parts[0]) and _glob_match(parts[1:], segs[1:])
+    return bool(segs) and _segment_match(segs[0], parts[0]) and _glob_match(parts[1:], segs[1:])
+
+
+def _backward_range(pattern):
+    """True when a [...] in `pattern` holds a range that runs backward, such as r-i in [user-id]."""
+    for m in re.finditer(r"\[!?\]?[^\]]*\]", pattern):
+        body = m.group()[1:-1]
+        body = body[1:] if body.startswith("!") else body
+        if any(a > b for a, b in re.findall(r"(.)-(.)", body)):
+            return True
+    return False
+
+
+def _segment_match(name, pattern):
+    # Python 3.9 cannot read [user-id] as a class, and 3.12 and later drop the backward range r-i and read
+    # [used]. So the checker takes such a segment as a name on every version: a copy in app/[user-id]/
+    # passes or fails the same in every CI job.
+    if _backward_range(pattern):
+        return name == pattern
+    try:
+        return fnmatch.fnmatchcase(name, pattern)
+    except re.error:
+        return name == pattern
+
+
+def _is_worktree(folder):
+    """True for a linked git worktree: another checkout of a repo, with files that are not this checkout's.
+    Its .git is a file that names its git folder, and git keeps a `commondir` file there. A submodule's .git
+    file also names a git folder, even one under .git/worktrees/ when the repo is itself a worktree, but that
+    folder has no `commondir`, so a submodule's files stay in the check."""
+    try:
+        with open(os.path.join(folder, ".git"), "rb") as fh:
+            line = fh.read(4096).split(b"\n", 1)[0].strip()
+    except OSError:
+        return False  # .git is a folder: a repo of its own
+    if not line.startswith(b"gitdir:"):
+        return False
+    gitdir = os.path.join(folder, os.fsdecode(line[len(b"gitdir:"):].strip()))
+    return os.path.isfile(os.path.join(gitdir, "commondir"))
 
 
 class Repo:
@@ -344,12 +519,9 @@ class Repo:
 
     def __init__(self, root):
         self.root = Path(root)
+        self.real_root = Path(os.path.realpath(self.root))
         self._files = None
         self._text = {}
-
-    @property
-    def real_root(self):
-        return Path(os.path.realpath(self.root))
 
     def inside(self, full):
         """True when `full`, after following every link, is inside the repo."""
@@ -362,27 +534,50 @@ class Repo:
     def files(self):
         """Every regular file in the repo, by its path in the repo. A folder link is
         followed once when it stays inside the repo, so a cycle cannot loop. A link
-        that leads outside the repo, a FIFO or a socket is left out."""
+        that leads outside the repo, a FIFO or a socket is left out, and so is another
+        git worktree inside this one."""
         if self._files is None:
-            found, seen = [], set()
-            for here, dirs, names in os.walk(self.root, followlinks=True):
-                real = os.path.realpath(here)
-                if real in seen or not self.inside(here):
-                    dirs[:] = []
-                    continue
-                seen.add(real)
-                dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
-                rel = Path(here).relative_to(self.root).as_posix()
-                for n in sorted(names):
-                    full = os.path.join(here, n)
-                    try:
-                        regular = stat.S_ISREG(os.stat(full).st_mode)
-                    except OSError:
-                        continue
-                    if regular and self.inside(full):
-                        found.append(n if rel == "." else f"{rel}/{n}")
+            found, last, rel = [], None, ""
+            for here, n in self._walk(self.root):
+                if here != last:
+                    last, rel = here, Path(here).relative_to(self.root).as_posix()
+                found.append(n if rel == "." else f"{rel}/{n}")
             self._files = found
         return self._files
+
+    def holds_a_file(self, folder):
+        """True when the walk finds a file under `folder`, also when it is a link to a file elsewhere in the repo.
+        A folder in another worktree holds none, as in files()."""
+        parts = Path(folder).parts
+        if any(_is_worktree(self.root.joinpath(*parts[:i])) for i in range(1, len(parts) + 1)):
+            return False
+        return next(self._walk(self.root / folder), None) is not None
+
+    def _walk(self, start):
+        """(folder, name) of each file under `start`. Only a link needs its real path looked up: a hook runs
+        this on repos with many thousands of files."""
+        start, real_of, seen = str(start), {}, set()
+        for here, dirs, names in os.walk(start, followlinks=True):
+            parent, name = os.path.split(here)
+            real = (os.path.join(real_of[parent], name) if parent in real_of and not os.path.islink(here)
+                    else os.path.realpath(here))
+            if (real in seen or (real != str(self.real_root) and self.real_root not in Path(real).parents)
+                    or (here != start and ".git" in names and _is_worktree(here))):
+                dirs[:] = []
+                continue
+            seen.add(real)
+            real_of[here] = real
+            dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+            for n in sorted(names):
+                full = os.path.join(here, n)
+                try:
+                    mode = os.lstat(full).st_mode
+                    if stat.S_ISLNK(mode):
+                        mode = os.stat(full).st_mode if self.inside(full) else 0
+                except OSError:
+                    continue
+                if stat.S_ISREG(mode):
+                    yield here, n
 
     def is_regular(self, rel):
         full = self.root / rel
@@ -397,7 +592,7 @@ class Repo:
         if problem:
             return [], problem
         full = self.root / p
-        if full.exists() and not self.inside(full):
+        if os.path.exists(full) and not self.inside(full):
             return [], "leads outside the repo through a link"
         if self.is_regular(p):
             return [p], None
@@ -405,9 +600,9 @@ class Repo:
             parts = [s for s in p.split("/") if s not in ("", ".")]
             hits = [f for f in self.files() if _glob_match(parts, f.split("/"))]
             return hits, (None if hits else "matches no file")
-        if full.is_dir():
+        if os.path.isdir(full):
             return [], f"is a folder; name a file, or use a glob like '{p}/**/*'"
-        if not full.is_file():
+        if not os.path.isfile(full):
             return [], "does not exist"
         return [p], None
 
@@ -436,7 +631,7 @@ class Repo:
         return self.contains(files, name) or ("." in name and self.contains(files, name.rsplit(".", 1)[-1]))
 
 
-def check(data, root):
+def check(data, root, repo=None):
     """All problems with registry `data` for the repo at `root`. Empty means true."""
     errors = []
     validate(data, SCHEMA, "seams.json", errors)
@@ -444,7 +639,7 @@ def check(data, root):
         return errors  # the checks below assume the shape is right
     errors += [f"seams.json: notes: {e}" for e in note_conflicts(data)]
 
-    repo = Repo(root)
+    repo = repo or Repo(root)
     seen = {}
     for i, seam in enumerate(data["seams"]):
         sid = seam["id"]
@@ -537,13 +732,15 @@ def fully_tied(seam):
     return any(t["covers"] == "all" for t in seam.get("ties", []))
 
 
-def describe(seam, hit, rest, editing=False, label=None):
+def describe(seam, hit, rest, editing=False, label=None, prims=None):
     label = label or ("editing" if editing else "changed")
     lines = [f"seam '{seam['id']}' (risk {seam['risk']}): {seam['title']}",
              f"  must agree: {seam['must_agree']}",
              f"  {label}: {', '.join(hit)}"]
     if rest:
         lines.append(f"  {'other copies' if editing else 'not changed'}: {', '.join(rest)}")
+    if prims and seam["id"] in prims:
+        lines.append("  " + primitive_text(prims[seam["id"]]))
     if seam.get("intentional_differences"):
         lines.append(f"  deliberate differences: {seam['intentional_differences']}")
     if seam.get("drift"):
@@ -570,6 +767,7 @@ COMMENT_LIMIT = 60000  # GitHub refuses a comment over 65,536 characters
 
 def _md_plain(s):
     s = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    s = s.replace("`", "&#96;")  # a backtick with no partner would open a code span that runs into the next path
     return re.sub(r"@(?=\w)", "@&#8203;", s)
 
 
@@ -592,11 +790,15 @@ def _md_path(p):
     return f"{fence}{pad}{p}{pad}{fence}"
 
 
-def _md_seam(seam, hit, rest):
+def _md_seam(seam, hit, rest, prims=None):
     lines = [f"**{_md_path(seam['id'])}** (risk {seam['risk']}): {_md_text(seam['title'])}",
              f"- Must agree: {_md_text(seam['must_agree'])}",
              f"- Changed: {', '.join(_md_path(p) for p in hit)}",
              f"- **Not changed:** {', '.join(_md_path(p) for p in rest)}"]
+    if prims and seam["id"] in prims:
+        p = prims[seam["id"]]
+        lines.append(f"- Primitive: {_md_text(p['name'])} ({', '.join(_md_path(c) for c in p['code'])}). "
+                     "Reuse it instead of adding a copy. The copies listed may not be all of them.")
     if seam.get("intentional_differences"):
         lines.append(f"- Deliberate differences: {_md_text(seam['intentional_differences'])}")
     if seam.get("drift"):
@@ -609,7 +811,7 @@ def _md_seam(seam, hit, rest):
     return "\n".join(lines)
 
 
-def markdown_report(partial, n_changed, rerun):
+def markdown_report(partial, n_changed, rerun, prims=None):
     """The pull request comment for `partial` [(seam, hit, rest)], highest risk first."""
     if not partial:
         return "\n".join([COMMENT_MARKER, COMMENT_CLEAR, "### seams: no copy left behind", "",
@@ -625,7 +827,7 @@ def markdown_report(partial, n_changed, rerun):
             f"{untied} of these seams have no full tie.", ""]
     body, shown = [], 0
     for f in order:
-        part = _md_seam(*f)
+        part = _md_seam(*f, prims=prims)
         if len("\n".join(head + body)) + len(part) > COMMENT_LIMIT - 500:
             break
         body += [part, ""]
@@ -649,7 +851,9 @@ def about(data, text):
 
 
 def _git(root, *a):
-    return subprocess.run(["git", "-C", str(root), *a], capture_output=True, text=True, timeout=60)
+    # The two settings keep git from running a command that a config shipped in the repo's files names.
+    return subprocess.run(["git", "-c", "safe.bareRepository=explicit", "-c", "core.fsmonitor=false", "-C", str(root), *a],
+                          capture_output=True, text=True, timeout=60)
 
 
 def _git_staged(root):
@@ -754,7 +958,8 @@ def run_hook(stdin, root=None):
                 return None
             text = ["This command reads or changes a copy of a seam: knowledge kept in more than one file that "
                     "must agree. If you change it, keep the other copies in step in this same change, or say why not."]
-            text += [describe(*f, editing=True) for f in found]
+            prims = primitives_for(root)
+            text += [describe(*f, editing=True, prims=prims) for f in found]
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
                                            "additionalContext": "\n\n".join(text)}}
         target = ti.get("file_path")
@@ -771,13 +976,14 @@ def run_hook(stdin, root=None):
         if rel is None or validate_errors(data):
             return None
         found = lookup(data, [rel])
+        prims = primitives_for(root)
     except Exception:
         return None  # a hook must never break an edit
     if not found:
         return None
     text = ["You are editing a copy of a seam: knowledge kept in more than one file that must agree. "
             "Keep the other copies in step in this same change, or say why not."]
-    text += [describe(*f, editing=True) for f in found]
+    text += [describe(*f, editing=True, prims=prims) for f in found]
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
                                    "additionalContext": "\n\n".join(text)}}
 
@@ -798,32 +1004,77 @@ def run_stop_hook(stdin, root=None):
         bad = validate_errors(data)
         if bad:  # an edit broke the registry: say so once, since every later lookup is now silent
             return {"decision": "block", "reason": "Before you finish: seams.json no longer passes its own check, so "
-                    "the hooks and notes cannot read it. Fix these, run `python3 scripts/seams_check.py --notes`, then "
-                    "`python3 scripts/seams_check.py` until it says ok:\n" + "\n".join(f"- {e}" for e in bad[:10])
+                    f"the hooks and notes cannot read it. Fix these, run `python3 {_me(root)} --notes`, then "
+                    f"`python3 {_me(root)}` until it says ok:\n" + "\n".join(f"- {e}" for e in bad[:10])
                     + f"\nA seam's kind is one of: {', '.join(KINDS)}."}
         base, base_ref = _branch_base(root) or ("HEAD", "<base branch>")
         raw = drop_note_only(root, _worktree_changes(root, base), base, new_from_index=False)
         changed = sorted({r for r in (relative(f, root) for f in raw) if r})
         partial = [(s, h, r) for s, h, r in lookup(data, changed) if r]
+        prims = primitives_for(root)
     except Exception:
         return None
-    own = [c for c in changed if c != REGISTRY and not c.startswith(NOTES_DIR + "/")]
-    if not own:
-        return None
+    me = _me(root)
+    try:  # on its own, so a problem here never hides the copies left behind
+        errors = all_errors(data, root, notes=any(_feeds_notes(c) for c in changed)) if changed else []
+    except Exception as e:
+        errors = [f"the check itself stopped: {type(e).__name__}: {e}"]
+    own = [c for c in changed if c not in (REGISTRY, PRIMITIVES) and not c.startswith(NOTES_DIR + "/")]
+    broken = [f"`python3 {me}` fails. If a note is out of date, run it with `--notes` "
+              "first. Then run it again and fix what it reports:\n" + "\n".join(f"- {e}" for e in errors[:10])
+              ] if errors else []
+    if not own and not (partial and PRIMITIVES in changed):
+        # Only the registry, the map or the notes changed: speak up only when that broke the check.
+        return {"decision": "block", "reason": "Before you finish: " + broken[0]} if broken else None
     text = []
     if partial:
         text += ["Before you finish: your changes touch a copy of a seam (knowledge kept in more than one file that "
                  "must agree) and leave its other copies unchanged. For each seam below, read the copies not changed. "
                  "Update each one that no longer agrees. If one must differ, say which and why in your final reply."]
-        text += [describe(*f) for f in partial]
+        text += [describe(*f, prims=prims) for f in partial]
     # The ref name can come from a remote (origin/HEAD) and goes into a command the agent may run.
     safe = base_ref if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}", base_ref) else "<base branch>"
-    text += [RECORD_REMINDER.format(base=safe)]
-    errors = check(data, root)
-    if errors:  # notes left stale by an edit to seams.json, or a copy that no longer exists
-        text += ["seams.json or its notes are out of date: run `python3 scripts/seams_check.py --notes`, then "
-                 "`python3 scripts/seams_check.py`, and fix what it reports:\n" + "\n".join(f"- {e}" for e in errors[:10])]
-    return {"decision": "block", "reason": "\n\n".join(text)}
+    text += [RECORD_REMINDER.format(base=safe, me=me)]
+    return {"decision": "block", "reason": "\n\n".join(text + broken)}
+
+
+CHECKER_HEAD = '"""Check a repo\'s seams registry (seams.json) against the repo.'  # how a copy of this file starts
+
+
+def find_copy(root):
+    """The repo-relative path of the repo's copy of this checker, or None. `seams init --checker` can put it
+    anywhere, so this looks at the start of each .py file when the usual place has none."""
+    if os.path.isfile(os.path.join(root, "scripts", "seams_check.py")):
+        return "scripts/seams_check.py"
+    repo = Repo(root)
+    for f in repo.files():
+        if f.endswith(".py"):
+            try:
+                with open(repo.root / f, "rb") as fh:
+                    head = fh.read(300).decode("utf-8", "replace")
+            except OSError:
+                continue
+            if CHECKER_HEAD in head:
+                return f
+    return None
+
+
+def _me(root):
+    """How a command in this repo names its copy of this file. Never raises: a hook uses it."""
+    try:
+        rel = relative(str(Path(__file__).resolve()), root)
+        if rel and not {"site-packages", *SKIP_DIRS} & set(rel.split("/")):
+            return shlex.quote(rel)
+        found = find_copy(root)  # run from the installed package, not from the repo's copy
+        return shlex.quote(found) if found else "scripts/seams_check.py"
+    except Exception:
+        return "scripts/seams_check.py"
+
+
+def _feeds_notes(path):
+    """True for a file whose change can leave a note out of date."""
+    return (path in (REGISTRY, PRIMITIVES) or path.rsplit("/", 1)[-1] in ("CLAUDE.md", "AGENTS.md")
+            or any(_owned_note_file(m, path) for m in NOTE_FILES))
 
 
 RECORD_REMINDER = (
@@ -831,7 +1082,7 @@ RECORD_REMINDER = (
     "file must match and no seam in seams.json lists it (a list, a schema, a route and its docs, a limit and the "
     "text that states it), add that seam to seams.json now, with every copy you know of. Do this whether you "
     "updated the other copy or left it: a copy you named and left is the one the next change will miss. "
-    "After you edit seams.json, run `python3 scripts/seams_check.py --notes` and then `python3 scripts/seams_check.py`. "
+    "After you edit seams.json, run `python3 {me} --notes` and then `python3 {me}`. "
     "If the `seams` command is installed and this change goes to a pull request, also run "
     "`seams scan --since {base} --new` and add the real seams among its leads. If you found nothing new, "
     "finish as you were.")
@@ -894,29 +1145,29 @@ def _yaml_str(s):
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def _note_body(seam):
-    body = describe(seam, [c["path"] for c in seam["copies"]], [], label="copies")
+def _note_body(seam, prims=None):
+    body = describe(seam, [c["path"] for c in seam["copies"]], [], label="copies", prims=prims)
     return (f"{GENERATED}\n\n"
             "The file you opened holds a copy of knowledge that other files must match. "
             "When you plan or make a change here, include the other copies, or say why they must differ.\n\n"
             f"```\n{body}\n```\n")
 
 
-def _rule_text(seam, globs):
+def _rule_text(seam, globs, prims=None):
     paths = "\n".join(f"  - {_yaml_str(g)}" for g in globs)
-    return f"---\npaths:\n{paths}\n---\n" + _note_body(seam)
+    return f"---\npaths:\n{paths}\n---\n" + _note_body(seam, prims)
 
 
-def _cursor_text(seam, globs):
+def _cursor_text(seam, globs, prims=None):
     # Cursor's docs give globs as one comma-separated string, written without quotes.
     description = _yaml_str(f"Seam {seam['id']}: {seam['title']}")
     return (f"---\ndescription: {description}\nglobs: {','.join(globs)}\nalwaysApply: false\n---\n"
-            + _note_body(seam))
+            + _note_body(seam, prims))
 
 
-def _copilot_text(seam, globs):
+def _copilot_text(seam, globs, prims=None):
     # GitHub's docs give applyTo as one quoted string, patterns separated by commas.
-    return f"---\napplyTo: {_yaml_str(','.join(globs))}\n---\n" + _note_body(seam)
+    return f"---\napplyTo: {_yaml_str(','.join(globs))}\n---\n" + _note_body(seam, prims)
 
 
 NOTE_TEXT = {"rules": _rule_text, "cursor": _cursor_text, "copilot": _copilot_text}
@@ -933,7 +1184,7 @@ def _nearest(path, existing, name):
     return name
 
 
-def _block(entries):
+def _block(entries, prims=None):
     """One line per seam, naming its copies under this CLAUDE.md and the others elsewhere."""
     by_seam = {}
     for path, seam in entries:
@@ -945,9 +1196,11 @@ def _block(entries):
     for sid in sorted(by_seam):
         seam, here = by_seam[sid]
         others = [c["path"] for c in seam["copies"] if c["path"] not in here]
-        also = f" Elsewhere: {', '.join(f'`{o}`' for o in others)}." if others else ""
+        also = f" Elsewhere: {', '.join(_md_path(o) for o in others)}." if others else ""
+        prim = (f" Primitive: {_md_text(prims[sid]['name'])} ({', '.join(_md_path(c) for c in prims[sid]['code'])}),"
+                " reuse it." if prims and sid in prims else "")
         lines.append(f"- **{sid}** ({seam['risk']}): {seam['must_agree']} "
-                     f"Here: {', '.join(f'`{h}`' for h in sorted(here))}.{also}")
+                     f"Here: {', '.join(_md_path(h) for h in sorted(here))}.{also}{prim}")
     lines.append(BLOCK_END)
     return "\n".join(lines)
 
@@ -998,24 +1251,50 @@ def _eol(old_raw):
     return "\r\n" if old_raw and b"\r\n" in old_raw else "\n"
 
 
+def _ignored_among(root, rels):
+    """The paths among `rels` that git ignores, so only this machine has them."""
+    ask = {}
+    for rel in rels:
+        # git refuses a question about a path behind a link, so ask about the link.
+        parts = rel.split("/")
+        link = next((i for i in range(1, len(parts)) if os.path.islink(os.path.join(root, *parts[:i]))), len(parts))
+        ask.setdefault("/".join(parts[:link]), []).append(rel)
+    if not ask:
+        return set()
+
+    def check_ignore(paths):
+        """git's answer for `paths`, or None when git stopped before it judged them all."""
+        try:
+            run = subprocess.run(["git", "-c", "safe.bareRepository=explicit", "-c", "core.fsmonitor=false", "-C",
+                                  str(root), "check-ignore", "-z", "--stdin"],
+                                 input=b"".join(os.fsencode(a) + b"\0" for a in paths), capture_output=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired, UnicodeEncodeError):
+            return None
+        return run.stdout if run.returncode in (0, 1) else None  # 1: none of them is ignored
+
+    said = check_ignore(ask)
+    if said is None:  # git stops the whole run at one path it cannot judge, such as one in a submodule
+        said = b"".join(check_ignore([a]) or b"" for a in ask)
+    return {rel for a in said.split(b"\0") if a for rel in ask.get(os.fsdecode(a), [])}
+
+
 def _ignored(root, rel):
-    try:
-        return _git(root, "check-ignore", "-q", rel).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+    return bool(_ignored_among(root, [rel]))
 
 
-def plan_notes(data, root):
-    """({repo-relative path: text, or None to delete}, [errors], [warnings]) for the notes modes in `data`.
+def plan_notes(data, root, repo=None, links=True):
+    """({repo-relative path: text, or None to delete}, {path: error}, [warnings]) for the notes modes in `data`.
+    `links` is False for a registry that is not the root's own: the root's primitives map does not name its seams.
 
     Only files whose content must change are listed, with the line endings the file
     already uses. A file is never written through a link, never rewritten when it is
     not UTF-8, and a note file without the generated marker is never touched. Notes
     for a mode that is no longer asked for are removed."""
     modes = note_modes(data)
-    repo = Repo(root)
+    repo = repo or Repo(root)
     files = set(repo.files())
-    want, errors, warnings = {}, [], []
+    want, errors, warnings = {}, {}, []
+    prims = primitives_for(root) if links else {}
 
     def current(rel):
         """(LF text, raw bytes) of a file, ("", None) when absent. Raises UnicodeDecodeError."""
@@ -1045,28 +1324,28 @@ def plan_notes(data, root):
                 if not globs:
                     continue
             rel = _note_file(mode, seam["id"])
-            notes[rel] = NOTE_TEXT[mode](seam, globs)
+            notes[rel] = NOTE_TEXT[mode](seam, globs, prims)
             owner[rel] = seam["id"]
     for f in sorted(files):
         if f not in notes and any(_owned_note_file(m, f) for m in NOTE_FILES) and GENERATED in repo.text(f):
             problem = unsafe_target(repo, f)
             if problem:
-                errors.append(f"{f}: {problem}. The notes writer will not delete it")
+                errors[f] = f"{f}: {problem}. The notes writer will not delete it"
             else:
                 want[f] = None
     for f, text in notes.items():
         problem = unsafe_target(repo, f)
         if problem:
-            errors.append(f"{f}: {problem}. The notes writer will not write it")
+            errors[f] = f"{f}: {problem}. The notes writer will not write it"
             continue
         try:
             now, raw = current(f)
         except UnicodeDecodeError:
-            errors.append(f"{f}: is not UTF-8 text. The notes writer will not rewrite it")
+            errors[f] = f"{f}: is not UTF-8 text. The notes writer will not rewrite it"
             continue
         if raw is not None and GENERATED not in now:
-            errors.append(f"{f}: was not written by seams, so the notes writer leaves it alone. "
-                          f"Rename it, or rename the seam '{owner[f]}'")
+            errors[f] = (f"{f}: was not written by seams, so the notes writer leaves it alone. "
+                         f"Rename it, or rename the seam '{owner[f]}'")
             continue
         if raw is None or now != text:
             want[f] = text.replace("\n", _eol(raw))
@@ -1076,25 +1355,27 @@ def plan_notes(data, root):
         mode = next((m for m in modes if m in NOTE_BLOCKS and NOTE_BLOCKS[m][0] == name), None)
         risks = NOTE_BLOCKS[mode][1] if mode else ()
         existing = {f for f in files if f.rsplit("/", 1)[-1] == name}
+        # A file git ignores is on this machine only, so a block there would be missing everywhere else.
+        homes = existing - _ignored_among(root, existing) if mode else existing
         blocks = {}
         for seam in data["seams"]:
             if seam["risk"] in risks:
                 for c in seam["copies"]:
-                    blocks.setdefault(_nearest(c["path"], existing, name), []).append((c["path"], seam))
+                    blocks.setdefault(_nearest(c["path"], homes, name), []).append((c["path"], seam))
         for f in sorted(existing | set(blocks)):
-            block = _block(blocks[f]) if f in blocks else None
+            block = _block(blocks[f], prims) if f in blocks else None
             if f not in blocks and ((Path(root) / f).is_symlink() or BLOCK_START not in repo.text(f)):
                 # No block to write here and none to remove. A link (CLAUDE.md pointing at
                 # AGENTS.md, say) shows its target's block; that block belongs to the target.
                 continue
             problem = unsafe_target(repo, f)
             if problem:
-                errors.append(f"{f}: {problem}. The notes writer will not write it")
+                errors[f] = f"{f}: {problem}. The notes writer will not write it"
                 continue
             try:
                 now, raw = current(f)
             except UnicodeDecodeError:
-                errors.append(f"{f}: is not UTF-8 text. The notes writer will not rewrite it")
+                errors[f] = f"{f}: is not UTF-8 text. The notes writer will not rewrite it"
                 continue
             if block and block.count("\n") > BLOCK_WARN_LINES:
                 warnings.append(f"{f}: the seams block is {block.count(chr(10))} lines. Consider "
@@ -1103,10 +1384,17 @@ def plan_notes(data, root):
             try:
                 new = _with_block(now, block)
             except ValueError as e:
-                errors.append(f"{f} {e}")
+                errors[f] = f"{f} {e}"
                 continue
             if new != now:
                 want[f] = new.replace("\n", _eol(raw))
+    for f, text in list(want.items()):
+        try:
+            (text or "").encode("utf-8")
+        except UnicodeEncodeError:  # JSON can hold half of a pair such as \ud83d, and opening the file would empty it
+            del want[f]
+            errors[f] = (f"{f}: its note would hold a character that UTF-8 cannot save, such as half of an emoji. "
+                         f"Fix the text in {REGISTRY} or {PRIMITIVES}. The file is unchanged")
     return want, errors, warnings
 
 
@@ -1229,12 +1517,27 @@ def _branch_base(root):
     return None
 
 
+def all_errors(data, root, notes=True, links=True):
+    """Every problem the plain check fails on: the registry, the settings, the primitives map and the notes.
+    The Stop hook and the MCP check use it too, so they never pass what CI will reject. The hook passes
+    `notes` False when no changed file can have made a note stale: planning the notes reads the whole tree."""
+    repo = Repo(root)
+    errors = check(data, root, repo) + settings_errors(root) + primitives_errors(root, data, repo, links)
+    if errors or not notes or not data.get("notes"):
+        return errors
+    want, bad, _ = plan_notes(data, root, repo)
+    local = _ignored_among(root, [*want, *bad])  # CI never sees these
+    return [e for f, e in bad.items() if f not in local] + [
+        f"{rel}: the note is {'missing' if not (Path(root) / rel).exists() else 'out of date'}. "
+        f"Run python3 {_me(root)} --notes" for rel in sorted(set(want) - local)]
+
+
 def mcp_call(root, name, arguments):
     """The text answer of one tool call. Raises ValueError for a bad call."""
     arguments = arguments or {}
     if name == "seams_check":
-        errors = check(load(root / REGISTRY), root)
-        return ("seams: ok. Every listed copy, symbol and tie exists." if not errors else
+        errors = all_errors(load(root / REGISTRY), root)
+        return ("seams: ok. Every listed copy, symbol, tie and primitive exists." if not errors else
                 "\n".join(errors + [f"seams: {len(errors)} problem(s)."]))
     data = _mcp_registry(root)
     if name == "seams_for_files":
@@ -1246,13 +1549,15 @@ def mcp_call(root, name, arguments):
         if not found:
             return (f"No seam lists these {len(rel)} file(s) as a copy. A seam nobody listed will not show up "
                     "here, so a file can still hold a copy of something.")
-        return "\n\n".join(describe(*f, editing=True) for f in found)
+        prims = primitives_for(root)
+        return "\n\n".join(describe(*f, editing=True, prims=prims) for f in found)
     if name == "seams_about":
         text = arguments.get("text")
         if not isinstance(text, str) or not text.strip():
             raise ValueError("text must be a non-empty string")
         found = about(data, text)
-        body = [describe(s, [c["path"] for c in s["copies"]], [], label="copies") for s in found]
+        prims = primitives_for(root)
+        body = [describe(s, [c["path"] for c in s["copies"]], [], label="copies", prims=prims) for s in found]
         return "\n\n".join(body + [f"{len(found)} seam(s) mention '{text}'. A seam nobody listed will not show up here."])
     if name == "seams_changed":
         base = arguments.get("base")
@@ -1263,13 +1568,16 @@ def mcp_call(root, name, arguments):
         partial = [(s, h, r) for s, h, r in lookup(data, changed) if r]
         if not partial:
             return f"{len(changed)} changed file(s). No seam has a copy left behind."
-        return "\n\n".join([describe(*f) for f in partial] +
+        prims = primitives_for(root)
+        return "\n\n".join([describe(*f, prims=prims) for f in partial] +
                             [f"This change touches {len(partial)} seam(s) and leaves other copies alone. Update "
                              "each copy not changed, or say why it must differ."])
     if name == "seams_get":
         for s in data["seams"]:
             if s["id"] == arguments.get("id"):
-                return json.dumps(s, indent=2)
+                p = primitives_for(root).get(s["id"])
+                # After the entry, not in it: seams.json has no such field, and an agent may copy the entry.
+                return json.dumps(s, indent=2) + (f"\n\n{primitive_text(p)}" if p else "")
         raise ValueError(f"no seam with the id {arguments.get('id')!r}")
     raise ValueError(f"unknown tool {name!r}")
 
@@ -1359,6 +1667,9 @@ def main(argv=None):
                     "(the CI snippet posts it)")
     ap.add_argument("--version", action="version", version=f"seams_check {__version__}")
     args = ap.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):  # a Windows console may not have every character: show its code instead
+            stream.reconfigure(errors="backslashreplace")
 
     if args.schema:
         print(json.dumps(SCHEMA, indent=2))
@@ -1400,21 +1711,23 @@ def main(argv=None):
         print(f"seams: {reg} is not UTF-8 text. Save it as UTF-8.", file=sys.stderr)
         return 2
 
+    # The map belongs to the root's own registry, so its seam ids mean nothing in another one.
+    links = os.path.realpath(reg) == os.path.realpath(root / REGISTRY)
     if args.notes:
-        errors = check(data, root)
+        errors = check(data, root) + primitives_errors(root, data, links=links)
         if errors:
             for e in errors:
                 print(e)
-            print("seams: fix the registry before writing notes from it.")
+            print("seams: fix this before writing notes. No note changed.")
             return 1
         if not data.get("notes"):
             print(f"seams: seams.json has no \"notes\" setting. Add {_notes_mode_hint(root)}.",
                   file=sys.stderr)
             return 2
-        want, errors, warnings = plan_notes(data, root)
+        want, errors, warnings = plan_notes(data, root, links=links)
         for w in warnings:
             print(f"seams: warning: {w}", file=sys.stderr)
-        for e in errors:
+        for e in errors.values():
             print(e)  # a file with damaged markers is left out of `want`, so it is never written
         write_notes(root, want)
         for rel, text in sorted(want.items()):
@@ -1432,8 +1745,9 @@ def main(argv=None):
                   file=sys.stderr)
             return 2
         found = about(data, args.about)
+        prims = primitives_for(root) if links else {}
         for seam in found:
-            print(describe(seam, [c["path"] for c in seam["copies"]], [], label="copies"))
+            print(describe(seam, [c["path"] for c in seam["copies"]], [], label="copies", prims=prims))
             print()
         print(f"seams: {len(found)} seam(s) mention '{args.about}'. "
               "A seam nobody listed will not show up here.")
@@ -1460,33 +1774,26 @@ def main(argv=None):
         changed = sorted({r for r in (relative(f, root) for f in raw) if r})
         found = lookup(data, changed)
         partial = [(s, h, r) for s, h, r in found if r]
+        prims = primitives_for(root) if links else {}
         if args.markdown:
             me = relative(__file__, Path.cwd()) or "scripts/seams_check.py"
             rerun = f"python3 {me} " + (f"--diff {args.diff}" if args.diff else
                                                          "--staged" if args.staged else "--changed ...")
-            print(markdown_report(partial, len(changed), rerun))
+            print(markdown_report(partial, len(changed), rerun, prims))
             untied = [s for s, _, _ in partial if not fully_tied(s)]
             return 1 if args.fail_untied and untied else 0
         if not partial:
             print(f"seams: {len(changed)} changed file(s). No seam has a copy left behind.")
             return 0
         for f in partial:
-            print(describe(*f))
+            print(describe(*f, prims=prims))
             print()
         untied = [s for s, _, _ in partial if not fully_tied(s)]
         print(f"seams: this change touches {len(partial)} seam(s) and leaves other copies alone. "
               f"{len(untied)} of them have no full tie.")
         return 1 if args.fail_untied and untied else 0
 
-    errors = check(data, root) + settings_errors(root)
-    if not errors and data.get("notes"):
-        want, note_errors, _ = plan_notes(data, root)
-        errors += note_errors
-        for mode in NOTE_FILES:  # notes in an ignored folder stay on one machine; CI never sees them
-            if mode in note_modes(data) and _ignored(root, _note_file(mode, "x")):
-                want = {k: v for k, v in want.items() if not _owned_note_file(mode, k)}
-        errors += [f"{rel}: the note is {'missing' if not (root / rel).exists() else 'out of date'}. "
-                   "Run python3 scripts/seams_check.py --notes" for rel in sorted(want)]
+    errors = all_errors(data, root, links=links)
     for e in errors:
         print(e)
     if errors:
@@ -1496,7 +1803,9 @@ def main(argv=None):
     seams = data["seams"]
     copies = sum(len(s["copies"]) for s in seams)
     ties = sum(len(s.get("ties", [])) for s in seams)
-    print(f"seams: ok. {len(seams)} seams, {copies} copies and {ties} ties still exist. "
+    pdata, _ = _load_primitives(root)
+    plist = f" {len(pdata['primitives'])} primitives in {PRIMITIVES} still exist." if pdata else ""
+    print(f"seams: ok. {len(seams)} seams, {copies} copies and {ties} ties still exist.{plist} "
           "This proves the listed copies exist, not that the list is complete.")
     return 0
 

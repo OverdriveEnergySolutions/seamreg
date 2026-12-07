@@ -51,7 +51,7 @@ def test_report_text_cannot_mention_anyone_or_inject_html():
 
 def test_code_spans_keep_their_text():
     assert check._md_text("Every `seams <command>` and <b>") == "Every `seams <command>` and &lt;b&gt;"
-    assert check._md_text("an `unclosed <span") == "an `unclosed &lt;span"
+    assert check._md_text("an `unclosed <span") == "an &#96;unclosed &lt;span"  # it would pair with the next path's backtick
     assert check._md_text("``a ` b`` @x") == "``a ` b`` @&#8203;x"
 
 

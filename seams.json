@@ -357,6 +357,9 @@
         },
         {
           "path": "docs/decisions/0003-two-presets.md"
+        },
+        {
+          "path": "docs/decisions/0004-primitives-file.md"
         }
       ],
       "ties": [
@@ -389,6 +392,30 @@
         {
           "path": "tests/test_verdict.py",
           "test": "test_brief_example_matches_what_collect_accepts",
+          "covers": "all"
+        }
+      ],
+      "risk": "medium"
+    },
+    {
+      "id": "primitives-schema",
+      "title": "Primitives schema: checker spec and published file",
+      "kind": "schema",
+      "must_agree": "The published primitives JSON Schema is the exact output of the checker's PRIMITIVES_SCHEMA.",
+      "copies": [
+        {
+          "path": "src/seams/check.py",
+          "symbol": "PRIMITIVES_SCHEMA = {"
+        },
+        {
+          "path": "schema/seams.primitives.schema.json"
+        }
+      ],
+      "consequence": "Editors and other tools validate seams.primitives.json against a schema the checker no longer enforces.",
+      "ties": [
+        {
+          "path": "tests/test_primitives.py",
+          "test": "test_committed_primitives_schema_matches_generated",
           "covers": "all"
         }
       ],

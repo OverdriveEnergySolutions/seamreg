@@ -537,7 +537,7 @@ def merge(root, out, plan=None, today=None):
 
     new.sort(key=lambda e: (RISK_ORDER[e["risk"]], e["id"]))
     proposed = {**{k: v for k, v in existing.items() if k != "seams"}, "seams": existing["seams"] + new}
-    errors = check.check(proposed, root)
+    errors = check.check(proposed, root) + check.primitives_errors(root, proposed)
 
     drift = [e for e in new if e.get("drift")]
     confirmed = [e for e in drift if e["drift"]["source"] == "confirmed"]
@@ -610,7 +610,7 @@ def apply_proposal(root, out, confirm=(), today=None):
         # Settings set in seams.json after the proposal was written (such as "notes") survive.
         current = check.load(reg_path)
         proposed = {**{k: v for k, v in current.items() if k != "seams"}, **proposed}
-    errors = check.check(proposed, root)
+    errors = check.check(proposed, root) + check.primitives_errors(root, proposed)
     if not errors:
         (Path(root) / check.REGISTRY).write_text(json.dumps(proposed, indent=2) + "\n", encoding="utf-8")
     return proposed, errors

@@ -222,9 +222,11 @@ def test_the_tools_own_files_are_not_scanned(tmp_path):
     cli.main(["init", "--root", str(tmp_path), "--checker", "tools/check_seams.py"])
     (tmp_path / ".claude/rules/seams").mkdir(parents=True)
     (tmp_path / ".claude/rules/seams/x.md").write_text("`a` `b` `c` `d`\n")
+    (tmp_path / "seams.primitives.json").write_text('{"primitives_version": 1, "primitives": []}\n')
+    (tmp_path / "seams.settings.json").write_text('{"preset": "standard"}\n')
     doc = scan.scan(tmp_path)
     paths = {f["path"] for f in doc["files"]}
-    assert not paths & {"tools/check_seams.py", "seams.json", ".claude/rules/seams/x.md"}
+    assert not paths & {"tools/check_seams.py", "seams.json", ".claude/rules/seams/x.md", "seams.primitives.json", "seams.settings.json"}
     assert doc["leads"] == []
 
 

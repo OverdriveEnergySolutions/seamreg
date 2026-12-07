@@ -157,7 +157,7 @@ def _load_valid(registry_path):
     return data
 
 
-def _seam_md(i, s, repo):
+def _seam_md(i, s, repo, prims):
     kinds, one = copy_types(s, repo)
     copies = ", ".join(f"`{c['path']}`" + (f" ({c['symbol']})" if c.get("symbol") else "") for c in s["copies"])
     rows = [f"### {i}. `{s['id']}`: {s['title']}", "",
@@ -166,6 +166,10 @@ def _seam_md(i, s, repo):
             f"- Copies: {copies}",
             "- Copy types: " + ", ".join(f"{k} ({n})" for k, n in sorted(kinds.items()))
             + f". {ONE_LANGUAGE[one]}"]
+    if s["id"] in prims:
+        p = prims[s["id"]]
+        rows.append(f"- Primitive: {p['name']} ({', '.join(f'`{c}`' for c in p['code'])}). The repo names it as the one "
+                    "place meant to hold this. If you choose collapse, use it as the target, or say in the reason why not.")
     if s.get("single_source"):
         rows.append("- Recorded as a single source: one module already holds most of this, and these are the copies left outside it.")
     if s.get("intentional_differences"):
@@ -188,6 +192,10 @@ def write_packets(registry_path, root, out, batch=BATCH, ids=None):
     if batch < 1:
         raise ValueError("--batch must be 1 or more")
     data = _load_valid(registry_path)
+    own = os.path.realpath(registry_path) == os.path.realpath(Path(root) / check.REGISTRY)
+    bad = check.primitives_errors(root, data, links=own)
+    if bad:  # the packets would leave the primitives out, or name one that is gone, and the raters cost money
+        raise ValueError(f"fix {check.PRIMITIVES} first: {'; '.join(bad[:3])}")
     if ids is not None:
         if not ids:
             raise ValueError("--ids names no seam")
@@ -207,7 +215,8 @@ def write_packets(registry_path, root, out, batch=BATCH, ids=None):
     last = max((_number(p) for p in packets + list((base / "results").glob("*.json"))), default=0)
     (base / "brief.md").write_text(BRIEF.read_text(encoding="utf-8"), encoding="utf-8")
     seams = sorted(data["seams"], key=lambda s: s["id"])
-    repo, paths = check.Repo(root), []
+    # The map belongs to the root's own registry: its seam ids mean nothing in another one.
+    repo, prims, paths = check.Repo(root), check.primitives_for(root) if own else {}, []
     for i in range(0, len(seams), batch):
         name = f"{PREFIX}{last + i // batch + 1:02d}"
         rows = [f"# Verdict packet {name}", "",
@@ -215,7 +224,7 @@ def write_packets(registry_path, root, out, batch=BATCH, ids=None):
                 f"Brief: `{(base / 'brief.md').resolve()}`. Read it first and follow it exactly.",
                 f"Output file: `{(base / 'results' / f'{name}.json').resolve()}`", "",
                 f"## Seams ({len(seams[i:i + batch])})", ""]
-        rows += [_seam_md(j, s, repo) for j, s in enumerate(seams[i:i + batch], 1)]
+        rows += [_seam_md(j, s, repo, prims) for j, s in enumerate(seams[i:i + batch], 1)]
         p = base / "packets" / f"{name}.md"
         _write(p, "\n".join(rows))
         paths.append(p)

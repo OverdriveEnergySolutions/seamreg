@@ -85,6 +85,17 @@ could hold the knowledge). A collapse is by **import** when every copy is code i
 **generate** when one source file and a build step write the other copies. Deliberate differences stay a
 note on the seam, not a verdict.
 
+### Primitive (`seams.primitives.json`)
+A module, component or data definition that other code imports: the building block an agent should
+extend instead of copying. `seams.primitives.json`, beside `seams.json`, maps them. Each entry gives an `id`,
+`name`, `summary` and `code` (files, folders or globs), and can give `use`, `docs` and `seams`. A seam
+can belong to one primitive. Then the hooks, notes, lookups and pull request comment name the
+primitive whenever they name the seam, and say that the copies listed may not be all of them. (The block
+in `CLAUDE.md` or `AGENTS.md` names the primitive and leaves that sentence out, to stay short.) An edit to
+the primitive's own file names the seam only when the seam lists that file as a copy, so list it. The file
+is optional and separate from `seams.json`, so an older checker copy never reads it. Replace an older copy
+before you write notes ([record 0004](decisions/0004-primitives-file.md)). `seams schema --primitives` prints its schema.
+
 ## Keeping copies in step
 
 ### Checker (`scripts/seams_check.py`)
