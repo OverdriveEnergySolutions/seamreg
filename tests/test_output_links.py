@@ -7,6 +7,10 @@ import os
 
 import pytest
 
+from seams.scan import MARK as TEXT
+
+MARK = TEXT.encode()
+
 from seams import cli
 
 SEAM = {"id": "s1", "title": "S", "kind": "vocabulary", "must_agree": "Same.", "risk": "high", "consequence": "c",
@@ -342,14 +346,14 @@ def test_a_new_or_empty_folder_becomes_seams_own(repo, tmp_path, capsys):
         if out.name == "empty":
             out.mkdir()
         assert cli.main(["looked-at", ".", "--root", str(root), "--out", str(out)]) == 0
-        assert (out / ".gitignore").read_text() == "*\n"
+        assert (out / ".gitignore").read_bytes() == MARK
         assert cli.main(["scan", "--root", str(root), "--out", str(out)]) == 0, capsys.readouterr().err
         assert cli.main(["scan", "--root", str(root), "--out", str(out)]) == 0
     cli.main(["presets", "--root", str(root), "--out", str(tmp_path / "unmade")])  # it needs a scan first
     assert not (tmp_path / "unmade").exists()
 
 
-@pytest.mark.parametrize("command", [["split"], ["merge"], ["baseline"]])  # rerate --collect crashes here on main already
+@pytest.mark.parametrize("command", [["split"], ["merge"], ["baseline"]])
 def test_a_command_that_fails_before_it_writes_leaves_no_folder(repo, tmp_path, capsys, command):
     root, _ = repo
     assert cli.main([*command, "--root", str(root), "--out", str(tmp_path / "typo")]) != 0
@@ -360,7 +364,7 @@ def test_the_default_folder_is_seams_own_even_when_typed(repo, monkeypatch, caps
     root, _ = repo
     monkeypatch.chdir(root)
     assert cli.main(["looked-at", "."]) == 0
-    assert (root / ".seams-scan/.gitignore").read_text() == "*\n"
+    assert (root / ".seams-scan/.gitignore").read_bytes() == MARK
     (root / ".seams-scan/.gitignore").unlink()  # a folder an older seamreg made, with no mark
     assert cli.main(["scan", "--out", ".seams-scan"]) == 0, capsys.readouterr().err
 
@@ -399,7 +403,8 @@ def test_the_mark_is_the_text_scan_writes(repo, tmp_path):
     assert (tmp_path / "o/.gitignore").read_bytes() == scan.MARK.encode()
 
 
-@pytest.mark.parametrize("text", [b"*", b"*\n", b"*\r\n", b"*\n\n", b" *\n"])
+@pytest.mark.parametrize("text", [b"# made by seams\n*", b"# made by seams\n*\n", b"# made by seams\r\n*\r\n",
+                                  b"# made by seams\n*\n\n"])
 def test_a_mark_a_person_wrote_counts_with_any_line_ending(tmp_path, text):
     (tmp_path / "x").write_text("x\n")
     (tmp_path / ".gitignore").write_bytes(text)
@@ -408,8 +413,76 @@ def test_a_mark_a_person_wrote_counts_with_any_line_ending(tmp_path, text):
 
 def test_a_long_gitignore_that_starts_with_a_star_is_not_the_mark(tmp_path):
     (tmp_path / "x").write_text("x\n")
-    (tmp_path / ".gitignore").write_bytes(b"*" + b" " * 70 + b"\n!keep.md\n")
+    (tmp_path / ".gitignore").write_bytes(MARK + b" " * 70 + b"\n!keep.md\n")
     assert not cli._marked(tmp_path)
+
+
+def test_a_linked_mark_does_not_count_where_open_follows_links(tmp_path, monkeypatch):
+    """On a system with no O_NOFOLLOW, such as Windows, only the look before the open stops a link."""
+    (tmp_path / "real").write_bytes(MARK)
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out/x").write_text("x\n")
+    (tmp_path / "out/.gitignore").symlink_to(tmp_path / "real")
+    monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
+    assert not cli._marked(tmp_path / "out")
+
+
+@pytest.mark.parametrize("text", [b"*", b"*\n", b"*\r\n"])
+def test_another_tools_lone_star_is_not_the_mark(repo, tmp_path, capsys, text):
+    """uv and other tools write a .gitignore of a lone "*". Such a folder is not seams' own."""
+    root, _ = repo
+    other = tmp_path / ".venv"
+    (other / "packets").mkdir(parents=True)
+    (other / "packets/keep.md").write_text("theirs\n")
+    (other / ".gitignore").write_bytes(text)
+    assert not cli._marked(other)
+    for command in ("scan", "split"):
+        assert cli.main([command, "--root", str(root), "--out", str(other)]) == 2
+        assert "'# made by seams' and '*'" in capsys.readouterr().err
+    assert (other / "packets/keep.md").read_text() == "theirs\n"
+    assert (other / ".gitignore").read_bytes() == text
+
+
+def test_a_default_folder_an_older_seams_marked_still_works(repo, capsys):
+    root, _ = repo
+    (root / ".seams-scan").mkdir()
+    (root / ".seams-scan/looked-at.json").write_text("{}")
+    (root / ".seams-scan/.gitignore").write_text("*\n")
+    assert cli.main(["scan", "--root", str(root), "--out", str(root / ".seams-scan")]) == 0, capsys.readouterr().err
+    assert (root / ".seams-scan/.gitignore").read_bytes() == MARK  # scan writes the new one
+
+
+@pytest.mark.parametrize("command", sorted(cli.ONLY_READ))
+def test_a_command_that_only_reads_writes_no_mark(repo, command):
+    root, _ = repo
+    (root / ".seams-scan").mkdir()
+    (root / ".seams-scan/looked-at.json").write_text("{}")
+    cli.main([command, "--root", str(root)])
+    assert not (root / ".seams-scan/.gitignore").exists()
+
+
+def test_a_typed_out_through_a_shipped_link_is_named_as_a_link(repo, monkeypatch, capsys, tmp_path):
+    root, _ = repo
+    (root / ".git").mkdir()
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs/mine.md").write_text("mine\n")
+    (root / "results").symlink_to(tmp_path / "docs")
+    monkeypatch.chdir(root)
+    assert cli.main(["scan", "--out", "results"]) == 2
+    err = capsys.readouterr().err
+    assert "results is a link" in err and "made by seams" not in err
+    assert sorted(os.listdir(tmp_path / "docs")) == ["mine.md"]
+
+
+def test_rerate_collect_in_a_new_folder_does_not_crash(repo, tmp_path):
+    root, _ = repo
+    assert isinstance(cli.main(["rerate", "--collect", "--root", str(root), "--out", str(tmp_path / "new")]), int)
+
+
+def test_the_default_folder_has_one_name():
+    import inspect
+    src = inspect.getsource(cli)
+    assert src.count('".seams-scan"') == 1  # OUT_DIR
 
 
 def test_a_failed_command_does_not_mark_the_empty_folder_it_was_given(repo, tmp_path):
@@ -437,11 +510,11 @@ def test_only_the_did_not_make_refusal_says_to_add_a_gitignore(repo, monkeypatch
     root, _ = repo
     monkeypatch.chdir(root)
     assert cli.main(["scan", "--out", "."]) == 2
-    assert ".gitignore of *" not in capsys.readouterr().err
+    assert "made by seams" not in capsys.readouterr().err
     (tmp_path / "x").mkdir()
     (tmp_path / "x/n.md").write_text("n\n")
     assert cli.main(["scan", "--out", str(tmp_path / "x")]) == 2
-    assert ".gitignore of *" in capsys.readouterr().err
+    assert "'# made by seams' and '*'" in capsys.readouterr().err
 
 
 def test_an_out_in_the_same_git_folder_as_the_repo_is_refused(tmp_path):
@@ -454,7 +527,7 @@ def test_an_out_in_the_same_git_folder_as_the_repo_is_refused(tmp_path):
 
 def test_a_mark_a_windows_editor_wrote_still_counts(tmp_path):
     (tmp_path / "x").write_text("x\n")
-    (tmp_path / ".gitignore").write_bytes(b"*\r\n")
+    (tmp_path / ".gitignore").write_bytes(MARK.replace(b"\n", b"\r\n"))
     assert cli._marked(tmp_path)
 
 
@@ -463,7 +536,7 @@ def test_a_folder_made_through_the_users_own_link_is_marked(repo, tmp_path, caps
     (tmp_path / "real").mkdir()
     (tmp_path / "lnk").symlink_to(tmp_path / "real")
     assert cli.main(["looked-at", ".", "--root", str(root), "--out", str(tmp_path / "lnk")]) == 0
-    assert (tmp_path / "real/.gitignore").read_bytes() == b"*\n"
+    assert (tmp_path / "real/.gitignore").read_bytes() == MARK
     assert cli.main(["scan", "--root", str(root), "--out", str(tmp_path / "lnk")]) == 0, capsys.readouterr().err
 
 
@@ -522,12 +595,12 @@ def test_commands_that_only_read_are_not_stopped_by_a_folder_they_cannot_list(re
 
 def test_a_mark_that_is_a_link_does_not_count(repo, tmp_path):
     root, _ = repo
-    (tmp_path / "mark").write_text("*\n")
+    (tmp_path / "mark").write_bytes(MARK)
     (tmp_path / "out").mkdir()
     (tmp_path / "out/.gitignore").symlink_to(tmp_path / "mark")
     assert not cli._marked(tmp_path / "out")
     assert cli.main(["scan", "--root", str(root), "--out", str(tmp_path / "out")]) == 2
-    assert (tmp_path / "mark").read_text() == "*\n"
+    assert (tmp_path / "mark").read_bytes() == MARK
 
 
 @pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs a folder this user cannot list")
@@ -569,9 +642,9 @@ def test_an_out_that_is_not_a_folder_is_not_called_unreadable(repo, tmp_path, ca
     args = cli.build_parser().parse_args(["scan", "--root", str(root), "--out", str(out)])
     assert cli.unread_problem(args) is None
     if kind == "file":
-        assert cli.out_problem(args) is None
-        with pytest.raises((FileExistsError, NotADirectoryError)):  # scan's own error: not a folder
-            cli.main(["scan", "--root", str(root), "--out", str(out)])
+        assert cli.main(["scan", "--root", str(root), "--out", str(out)]) == 2
+        assert "is a file, not a folder" in capsys.readouterr().err
+        assert out.read_text() == "x\n"
     else:
         assert cli.main(["scan", "--root", str(root), "--out", str(out)]) == 2
         assert "a link to a folder that does not exist" in capsys.readouterr().err
