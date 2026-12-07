@@ -67,7 +67,7 @@ The run's spend is recorded, and reported against the estimate, but never capped
 
 When a seamreg agent ends, a second hook prices it from its own transcript. `seams spend` and the end of a run list each agent that still ran on another model or effort than the preset (Claude Code can apply a setting the call did not name), and each agent whose cost is not known, which counts at its step's per-packet estimate.
 
-`seams run finish` waits until every agent has finished. `seams run stop` closes the run at once, and each agent still running is recorded when it ends.
+`seams run finish` waits until every agent has finished. `seams run stop` closes the run at once, and each agent still running is recorded under it when it ends. `seams run start` then waits: it refuses until those agents have ended, so two runs never overlap. If they can never end, because the session that ran them has closed, `seams run start --abandon` opens the new run anyway. An abandoned agent that does end later counts in the new run.
 
 The hooks act only on a run that `seams run start` opened for this user on this machine. It writes the run's id, preset and settings to a marker in your state folder (`$XDG_STATE_HOME/seamreg`, or `~/.local/state/seamreg`), outside the repo, and the hooks check each start against that copy. A run record a repo commits, or an edit to one, changes nothing.
 

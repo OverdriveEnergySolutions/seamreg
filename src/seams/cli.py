@@ -788,7 +788,7 @@ def cmd_run(args):
             est = row[kinds[0]] if kinds else row["full"]
             # An agent whose cost cannot be read counts at its step's per-packet estimate (0 when unmeasured).
             per = {s: v["per_packet"] or 0 for s, v in est["steps"].items()}
-            run = spend.start(out, row["settings"], est["agents"], per)
+            run = spend.start(out, row["settings"], est["agents"], per, abandon=args.abandon)
             print(json.dumps(run, indent=1) if args.json else
                   f"run {run['id']}: {run['preset']}, estimate {_dollars(run['estimate'])}. Start each agent at "
                   "its step's model and effort: " + ", ".join(f"{presets.STEP_TEXT[s]} {v['model']} at {v['effort']}"
@@ -1179,6 +1179,8 @@ def build_parser():
     p.add_argument("--root", default=".")
     p.add_argument("--out", help="the scan's output folder (default: <root>/.seams-scan)")
     p.add_argument("--preset", choices=list(checker.PRESETS), help="with start: the preset the user chose")
+    p.add_argument("--abandon", action="store_true",
+                   help="with start: open the run even though agents of the stopped run before it never ended")
     p.add_argument("--set", action="append", metavar="STEP.SETTING=VALUE", help="with start: this run's changes")
     p.add_argument("--diff", action="store_true", help="with start: a diff scan, priced on the new leads only")
     p.add_argument("--gap", action="store_true",
