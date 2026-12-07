@@ -512,8 +512,6 @@ def _same_folder(a, b):
         return False
 
 
-from seams.scan import MARK  # noqa: E402
-
 # Commands that only read the output folder, so a folder in it that cannot be listed does not stop them.
 # spend is not here: it can repair its run record.
 ONLY_READ = {"presets", "next"}
@@ -527,12 +525,14 @@ def _marked(out):
     """True when `out` holds seamreg's .gitignore. Looks before it reads, and reads only a few bytes, so a
     link, a device or a pipe in its place can neither hang nor fill memory."""
     import stat
+    from seams.scan import MARK
     mark = out / ".gitignore"
     try:
-        if not stat.S_ISREG(os.lstat(mark).st_mode):
+        info = os.lstat(mark)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 64:
             return False
         with open(mark, "rb") as fh:
-            return fh.read(len(MARK) + 2) in (MARK.encode(), MARK.replace("\n", "\r\n").encode())
+            return fh.read(64).strip() == MARK.strip().encode()  # any line ending, or none
     except OSError:
         return False
 
@@ -563,11 +563,13 @@ def out_problem(args):
     out, root = Path(os.path.realpath(args.out)), Path(os.path.realpath(args.root))
     if any(_same_folder(out, d) for d in (root, *root.parents)):
         return f"{args.out} is the repo or a folder above it"
-    below = out.relative_to(os.path.commonpath([out, root])).parts  # the part of the path that root does not share
-    if ".git" in (part.casefold() for part in below):
+    # Inside the repo, only the part below it counts, so a repo that lives under a .git folder still works.
+    parts = out.relative_to(root).parts if _within(out, root) else out.parts
+    if ".git" in (part.casefold() for part in parts):
         return f"{args.out} is in git's own folder"
     if not _ours(out, args):
-        return f"{args.out} holds files that seams did not make"
+        return (f"{args.out} holds files that seams did not make. If an older seams made that folder, put a "
+                ".gitignore of * in it")
     return None
 
 
@@ -592,9 +594,14 @@ def _mark(out):
     marked or the default .seams-scan. A command that failed before it made the folder leaves none.
     The mark goes in the real folder, the one out_problem reads; the link check has already refused a
     link that a repo could ship."""
+    from seams.scan import MARK
     real = Path(os.path.realpath(out))
-    if real.is_dir() and not os.path.lexists(real / ".gitignore"):
-        (real / ".gitignore").write_bytes(MARK.encode())
+    try:
+        # An empty folder needs no mark, and a command that failed before it wrote leaves its folder empty.
+        if real.is_dir() and os.listdir(real) and not os.path.lexists(real / ".gitignore"):
+            (real / ".gitignore").write_bytes(MARK.encode())
+    except OSError:
+        pass  # the mark only saves the next command a refusal; the command itself is done
 
 
 def cmd_mcp(args):
@@ -1129,8 +1136,7 @@ def main(argv=None):
     problem = out_problem(args)
     if problem:
         print(f"seams: {problem}. seams writes a .gitignore and clears folders in its output folder, so it "
-              "stopped before it changed anything. Pass a new or empty folder with --out, or leave --out off. "
-              "If an older seams made that folder, put a .gitignore of * in it.",
+              "stopped before it changed anything. Pass a new or empty folder with --out, or leave --out off.",
               file=sys.stderr)
         return 2
     problem = link_problem(args)
@@ -1146,8 +1152,7 @@ def main(argv=None):
     if not hasattr(args, "out"):
         return args.func(args)
     code = args.func(args)
-    if args.command not in ONLY_READ:  # they may not have listed the folder, so they cannot vouch for it
-        _mark(Path(args.out) if args.out else _default_out(args))
+    _mark(Path(args.out) if args.out else _default_out(args))  # it lists the folder before it marks it
     return code
 
 
