@@ -13,7 +13,7 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .. import check
+from .. import OUT_DIR, check
 
 CODE_EXT = {
     ".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".vue", ".svelte", ".go", ".rs",
@@ -31,7 +31,7 @@ DOC_EXT = {".md", ".mdx", ".rst"}  # docs that state code facts: CLAUDE.md, ARCH
 
 SKIP_PARTS = {".git", "node_modules", "vendor", "third_party", "third-party", "dist", "build",
               "__pycache__", ".venv", "venv", "site-packages", "coverage", ".next", ".nuxt",
-              "target", ".tox", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".seams-scan"}
+              "target", ".tox", ".mypy_cache", ".pytest_cache", ".ruff_cache", OUT_DIR}
 SKIP_NAMES = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "uv.lock",
               "Cargo.lock", "go.sum", "composer.lock", "Gemfile.lock", "Pipfile.lock"}
 SKIP_SUFFIXES = (".min.js", ".min.css", ".map", ".snap", ".lock")

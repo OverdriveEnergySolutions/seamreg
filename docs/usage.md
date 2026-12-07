@@ -22,6 +22,8 @@ seams check           # fails when seams.json no longer matches the repo
 
 When a new release changes the checker, run `seams init --upgrade`. `seams check` warns when your copy is a different version.
 
+seams writes in `.seams-scan` unless you pass `--out`. A folder you name with `--out` must be new, empty, or one that seams made. seams marks its folders with a `.gitignore`, so git does not see what is in them. Older versions wrote a `.gitignore` of a lone `*`. Other tools write the same file, so it no longer counts, and seams refuses a typed `--out` folder that holds files and only that mark. The refusal names the two lines to write in that `.gitignore`. The default `.seams-scan` needs no change: the next scan writes the new mark.
+
 ## A registry entry
 
 ```json

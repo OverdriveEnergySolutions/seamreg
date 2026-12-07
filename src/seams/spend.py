@@ -42,7 +42,7 @@ from pathlib import Path
 if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # the plugin's own src, nothing else
 
-from seams import check, presets
+from seams import OUT_DIR, check, presets
 
 RUNS = "runs"
 HEADER = "runs.json"
@@ -359,8 +359,8 @@ def _out_for(payload):
     holds a run record or seams.json. A first review has a run record before it has seams.json."""
     start_dir = Path(payload.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or ".").resolve()
     for d in (start_dir, *start_dir.parents):
-        if (d / ".seams-scan" / RUNS / HEADER).is_file() or (d / check.REGISTRY).is_file():
-            return d / ".seams-scan"
+        if (d / OUT_DIR / RUNS / HEADER).is_file() or (d / check.REGISTRY).is_file():
+            return d / OUT_DIR
     return None
 
 
