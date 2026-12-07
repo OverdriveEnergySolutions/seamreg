@@ -500,7 +500,7 @@ def _marked(out):
         if not stat.S_ISREG(os.lstat(mark).st_mode):
             return False
         with open(mark, "rb") as fh:
-            return fh.read(len(MARK) + 1) == MARK.encode()
+            return fh.read(len(MARK) + 2) in (MARK.encode(), MARK.replace("\n", "\r\n").encode())
     except OSError:
         return False
 
@@ -531,6 +531,9 @@ def out_problem(args):
     out, root = Path(os.path.realpath(args.out)), Path(os.path.realpath(args.root))
     if any(_same_folder(out, d) for d in (root, *root.parents)):
         return f"{args.out} is the repo or a folder above it"
+    below = out.relative_to(os.path.commonpath([out, root])).parts  # the part of the path that root does not share
+    if ".git" in (part.casefold() for part in below):
+        return f"{args.out} is in git's own folder"
     if not _ours(out, args):
         return f"{args.out} holds files that seams did not make"
     return None
@@ -554,9 +557,12 @@ def unread_problem(args):
 def _mark(out):
     """After a command ran: put seamreg's mark in an output folder that has none, so the next command
     knows the folder is seamreg's. out_problem let the command run, so the folder was missing, empty,
-    marked or the default .seams-scan. A command that failed before it made the folder leaves none."""
-    if os.path.isdir(out) and not os.path.islink(out) and not os.path.lexists(out / ".gitignore"):
-        (out / ".gitignore").write_text(MARK, encoding="utf-8")
+    marked or the default .seams-scan. A command that failed before it made the folder leaves none.
+    The mark goes in the real folder, the one out_problem reads; the link check has already refused a
+    link that a repo could ship."""
+    real = Path(os.path.realpath(out))
+    if real.is_dir() and not os.path.lexists(real / ".gitignore"):
+        (real / ".gitignore").write_bytes(MARK.encode())
 
 
 def cmd_mcp(args):
@@ -1082,7 +1088,8 @@ def main(argv=None):
     problem = out_problem(args)
     if problem:
         print(f"seams: {problem}. seams writes a .gitignore and clears folders in its output folder, so it "
-              "stopped before it changed anything. Pass a new or empty folder with --out, or leave --out off.",
+              "stopped before it changed anything. Pass a new or empty folder with --out, or leave --out off. "
+              "If an older seams made that folder, put a .gitignore of * in it.",
               file=sys.stderr)
         return 2
     problem = link_problem(args)
@@ -1098,7 +1105,8 @@ def main(argv=None):
     if not hasattr(args, "out"):
         return args.func(args)
     code = args.func(args)
-    _mark(Path(args.out) if args.out else _default_out(args))
+    if args.command not in ONLY_READ:  # they may not have listed the folder, so they cannot vouch for it
+        _mark(Path(args.out) if args.out else _default_out(args))
     return code
 
 
