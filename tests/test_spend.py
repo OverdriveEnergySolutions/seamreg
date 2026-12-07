@@ -571,6 +571,50 @@ def test_an_agent_that_ends_twice_stays_in_its_run_and_ends_one_start(tmp_path, 
         assert _ids(out, b) == (["new"], 1)
 
 
+@pytest.mark.parametrize("close", ["stopped", "finished"])
+def test_an_agent_that_ends_again_after_its_run_closed_stays_in_that_run(tmp_path, clock, close):
+    """A resumed agent ends a second time. Its run no longer waits for anyone, but it holds the agent's record."""
+    root, out = subrepo(tmp_path, "r")
+    b = start(out)
+    spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer"))
+    _timed_stop(tmp_path, root, "x", 1050)
+    spend.finish(out, close)
+    c = start(out)
+    spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer"))
+    _timed_stop(tmp_path, root, "x", 1050)
+    assert _ids(out, b) == (["x"], 0) and _ids(out, c) == ([], 1)
+
+
+def test_the_marker_keeps_only_the_newest_closed_runs(tmp_path, clock):
+    root, out = subrepo(tmp_path, "r")
+    runs = []
+    for _ in range(spend.KEEP_CLOSED + 3):
+        runs.append(start(out))
+        spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer"))
+        spend.finish(out, "stopped")
+    start(out)
+    kept = [m["run"] for m in json.loads(spend._marker(out).read_text())["earlier"]]
+    assert kept == [r["id"] for r in runs[-spend.KEEP_CLOSED:]]
+
+
+def test_a_failed_start_keeps_the_marker_of_the_run_before(tmp_path, monkeypatch):
+    root, out = subrepo(tmp_path, "r")
+    start(out)
+    spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer"))
+    spend.finish(out, "stopped")
+    before = spend._marker(out).read_text()
+    real = spend._write
+
+    def failing(path, data):
+        if path.name == spend.HEADER:
+            raise OSError("disk full")
+        real(path, data)
+    monkeypatch.setattr(spend, "_write", failing)
+    with pytest.raises(OSError):
+        start(out)
+    assert json.loads(spend._marker(out).read_text()) == json.loads(before)
+
+
 def test_a_marker_from_before_this_version_still_records(tmp_path):
     """It has no opening time and no list of stopped runs."""
     root, out = subrepo(tmp_path, "r")

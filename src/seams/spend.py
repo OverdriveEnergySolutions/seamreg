@@ -20,8 +20,9 @@ effort and no text in a refusal.
 Everything lives under .seams-scan/runs/. Each record is its own file, written to a temporary
 name and renamed, so agents that finish together cannot overwrite each other. Only the parent
 session's agents count: the first allowed start binds the run to that session. An agent that outlives
-a stopped run is recorded under that run, even when a new run is open: its transcript says when it
-started, and the marker keeps when each run opened.
+a stopped run, or ends again after its run closed, is recorded under that run, even when a new run is
+open: its transcript says when it started, and the marker keeps when each run opened. Without a time
+in the first lines of its transcript, the agent counts under the last run.
 
 The plugin's hooks run this file by its path, `python3 -I <plugin>/src/seams/spend.py <event>`: a hook
 starts inside the target repo, and isolated mode keeps that repo's files off the import path. The hooks
@@ -54,6 +55,8 @@ HEADER = "runs.json"
 RUN_ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}")
 AGENT_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 STEP_OF = {agent: step for step, agent in presets.AGENT.items()}
+# How many closed runs a marker remembers, newest first, for agents that end after a new run opened.
+KEEP_CLOSED = 10
 
 
 class OpenRun(Exception):
@@ -300,31 +303,35 @@ def start(out, settings, estimate, per_packet):
     head["runs"].append(run)
     # The marker goes first. A failed marker write then leaves no open run that the hooks would not enforce.
     marker = _marker(out)
+    before = _read(marker)
     _write(marker, {"run": run["id"], "record": str(Path(out).resolve()), "started": run["started"],
                     "opened": _opened(), "status": "open", "preset": run["preset"], "settings": run["settings"],
-                    "earlier": _waiting(out, _read(marker))})
+                    "earlier": _waiting(out, before)})
     try:
         _write(_dir(out) / HEADER, head)
     except BaseException:
+        # Put back the marker of the run before, so its agents that are still running can be recorded.
         with contextlib.suppress(OSError):
-            marker.unlink()
+            _write(marker, before) if isinstance(before, dict) else marker.unlink()
         raise
     return run
 
 
-def _stopped(marks):
-    """The stopped runs in a marker's list, each with a run id that is safe as a folder name."""
+def _closed(marks):
+    """The closed runs in a marker's list, each with a run id that is safe as a folder name."""
     return [m for m in (marks if isinstance(marks, list) else ()) if isinstance(m, dict)
-            and m.get("status") == "stopped" and RUN_ID.fullmatch(str(m.get("run")))]
+            and m.get("status") in ("stopped", "finished") and RUN_ID.fullmatch(str(m.get("run")))]
 
 
 def _waiting(out, mark):
-    """The stopped runs of the marker that still wait for an agent to end. The next run's marker keeps them."""
+    """The closed runs of the marker that a late agent can still belong to: a run that waits for an agent, or
+    holds an agent that can end again when it is resumed. The next run's marker keeps the newest of them."""
     if not isinstance(mark, dict):
         return []
     earlier = mark.get("earlier") if isinstance(mark.get("earlier"), list) else []
     runs = [*earlier, {k: v for k, v in mark.items() if k != "earlier"}]
-    return [m for m in _stopped(runs) if _files(out, {"id": m["run"]}, "start")]
+    return [m for m in _closed(runs)
+            if _files(out, {"id": m["run"]}, "start") or _files(out, {"id": m["run"]}, "agent")][-KEEP_CLOSED:]
 
 
 def _update_open(out, **fields):
@@ -525,14 +532,14 @@ def on_subagent_stop(payload):
 
 def _outlived(out, step, payload):
     """The earlier run this agent belongs to, or None for the last run. Only an agent that started before the
-    last run opened can have one: a stopped run of its session that had opened by then, and that has this agent's
+    last run opened can have one: a closed run of its session that had opened by then, and that has this agent's
     record already or still waits for an agent of its step. A run with its record comes first, then the newest."""
     mark = _read(_marker(out))
     began = _began(payload.get("agent_transcript_path") or "")
     if began is None or not isinstance(mark, dict) or began >= (mark.get("opened") or 0):
         return None
     waiting = None
-    for m in reversed(_stopped(mark.get("earlier"))):
+    for m in reversed(_closed(mark.get("earlier"))):
         run = {"id": m["run"]}
         session = _read(_dir(out) / m["run"] / "session.json") or {}
         if began < (m.get("opened") or 0) or session.get("id") != payload.get("session_id"):
