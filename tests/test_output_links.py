@@ -396,7 +396,60 @@ def test_the_mark_is_the_text_scan_writes(repo, tmp_path):
     from seams import scan
     root, _ = repo
     assert cli.main(["scan", "--root", str(root), "--out", str(tmp_path / "o")]) == 0
-    assert (tmp_path / "o/.gitignore").read_bytes() == scan.MARK.encode() == cli.MARK.encode()
+    assert (tmp_path / "o/.gitignore").read_bytes() == scan.MARK.encode()
+
+
+@pytest.mark.parametrize("text", [b"*", b"*\n", b"*\r\n", b"*\n\n", b" *\n"])
+def test_a_mark_a_person_wrote_counts_with_any_line_ending(tmp_path, text):
+    (tmp_path / "x").write_text("x\n")
+    (tmp_path / ".gitignore").write_bytes(text)
+    assert cli._marked(tmp_path)
+
+
+def test_a_long_gitignore_that_starts_with_a_star_is_not_the_mark(tmp_path):
+    (tmp_path / "x").write_text("x\n")
+    (tmp_path / ".gitignore").write_bytes(b"*" + b" " * 70 + b"\n!keep.md\n")
+    assert not cli._marked(tmp_path)
+
+
+def test_a_failed_command_does_not_mark_the_empty_folder_it_was_given(repo, tmp_path):
+    root, _ = repo
+    (tmp_path / "notes").mkdir()
+    assert cli.main(["split", "--root", str(root), "--out", str(tmp_path / "notes")]) != 0
+    assert not os.listdir(tmp_path / "notes")
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs a folder this user cannot write")
+def test_a_mark_that_cannot_be_written_does_not_fail_the_command(repo, capsys):
+    root, _ = repo
+    folder = root / ".seams-scan"
+    folder.mkdir()
+    (folder / "looked-at.json").write_text("{}")  # an older seams made it, with no mark
+    folder.chmod(0o500)
+    try:
+        assert cli.main(["spend", "--root", str(root)]) == 0
+    finally:
+        folder.chmod(0o700)
+    assert not (folder / ".gitignore").exists()
+
+
+def test_only_the_did_not_make_refusal_says_to_add_a_gitignore(repo, monkeypatch, capsys, tmp_path):
+    root, _ = repo
+    monkeypatch.chdir(root)
+    assert cli.main(["scan", "--out", "."]) == 2
+    assert ".gitignore of *" not in capsys.readouterr().err
+    (tmp_path / "x").mkdir()
+    (tmp_path / "x/n.md").write_text("n\n")
+    assert cli.main(["scan", "--out", str(tmp_path / "x")]) == 2
+    assert ".gitignore of *" in capsys.readouterr().err
+
+
+def test_an_out_in_the_same_git_folder_as_the_repo_is_refused(tmp_path):
+    root = tmp_path / "srv/.git/worktrees-co/proj"
+    root.mkdir(parents=True)
+    (root / "a.py").write_text("x\n")
+    assert cli.main(["scan", "--root", str(root), "--out", str(tmp_path / "srv/.git/newdir")]) == 2
+    assert not (tmp_path / "srv/.git/newdir").exists()
 
 
 def test_a_mark_a_windows_editor_wrote_still_counts(tmp_path):
