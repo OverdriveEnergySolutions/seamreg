@@ -16,7 +16,8 @@ Before an agent reads a seam, the packet says which kinds of file its copies are
 are all code in one language can import one module. Other seams can still collapse, but only by
 generating the other copies from one source, which is a bigger change.
 
-A result file is paid work, so nothing here deletes one. A new set of packets continues the numbering
+A result file is paid work, so nothing here deletes one, nor a packet a rater may still read. A new set
+of packets continues the numbering
 of the last one, and the collect step reads every result, the newest last. So `--ids` can rate one
 seam again and keep every other verdict. The results are on this machine only. When git tracks a file
 in the folder, the repo brought it along and no rater here wrote it, so both steps stop.
@@ -42,12 +43,15 @@ VERDICTS = ("guard", "collapse")
 COLLAPSE_BY = ("import", "generate")
 REVERSIBLE = ("easy", "hard")
 OUTPUT = "verdicts.json"
+LAST_RUN = "last-run.txt"  # the packets the newest `seams verdict` wrote, one name a line
 # The fields a rater writes, as the brief's Output example shows them. A guard keeps only GUARD_FIELDS.
 FIELDS = ("id", "verdict", "collapse_by", "target", "target_exists", "touches", "reversible", "reason")
 GUARD_FIELDS = ("id", "verdict", "reason")
 OUTPUT_VERSION = 1
-# Dollars per seam with Opus at medium effort, measured on 265 seams in three repos. docs/passes.md has the run.
+# Dollars per seam with Opus at medium effort, and the run it was measured on. docs/passes.md repeats both,
+# and tests/test_verdict.py checks that it does.
 COST = 0.025
+COST_RUN = "265 seams on three repos, seamreg, dawarich and plausible, one run each, $6.62"
 
 # The language a code file is in. A copy that the scan knows as a doc, config, SQL or HTML is not code
 # here. Any other extension is an unknown type, and the packet says so. Two dialects that can import each other count as one language, and so
@@ -102,11 +106,11 @@ def _refuse_tracked(base, root):
     """Raise ValueError when git tracks a file in `base`: the repo shipped it, and it may pose as a result.
 
     git runs from the root, never from `base`. A repo can ship a folder that looks like a git repo of its
-    own, and git would then run the commands its config names. When git cannot answer, this stops too."""
-    if not base.is_dir():
-        return
+    own, and git would then run the commands its config names. When git cannot answer, this stops too.
+    It asks git also when the folder does not exist yet, so a run that --collect could never read stops
+    before any paid rater starts."""
     top = next((d for d in (Path(root).resolve(), *Path(root).resolve().parents) if (d / ".git").exists()), None)
-    real = base.resolve()
+    real = Path(os.path.realpath(base))
     if top is None or (real != top and top not in real.parents):
         return  # no git here, or the folder is outside the repo, so the repo cannot have shipped it
     try:
@@ -116,7 +120,9 @@ def _refuse_tracked(base, root):
     except (OSError, subprocess.TimeoutExpired) as e:
         failed = str(e)
     if failed is not None:
-        raise ValueError(f"git could not say whether the repo shipped {base}: {failed or 'no message'}")
+        raise ValueError(f"git could not say whether the repo shipped {base}: {failed or 'no message'}. Fix what git "
+                         "says (for a folder another user owns, git's safe.directory setting), then run this again. "
+                         "No rater has started")
     # Compared here, not by git: on some disks .Seams-Scan is the same folder, and so is an accented name
     # written another way. A submodule is one entry, so an entry above the folder counts as well.
     def same(path):
@@ -187,9 +193,9 @@ def write_packets(registry_path, root, out, batch=BATCH, ids=None):
     # The packets hold this machine's paths. A run that skipped `seams scan` may have no ignore above them.
     (base / ".gitignore").write_bytes(MARK.encode())
     packets = list((base / "packets").glob("*.md"))
+    # Earlier packets stay: a rater from the last run may not have read its packet yet. The new ones
+    # continue the numbering, and the command names them.
     last = max((_number(p) for p in packets + list((base / "results").glob("*.json"))), default=0)
-    for old in packets:
-        old.unlink()
     (base / "brief.md").write_text(BRIEF.read_text(encoding="utf-8"), encoding="utf-8")
     seams = sorted(data["seams"], key=lambda s: s["id"])
     repo, paths = check.Repo(root), []
@@ -204,6 +210,8 @@ def write_packets(registry_path, root, out, batch=BATCH, ids=None):
         p = base / "packets" / f"{name}.md"
         _write(p, "\n".join(rows))
         paths.append(p)
+    # Earlier packets stay in the folder, so the collect step reads this list to tell the last run's results.
+    _write(base / LAST_RUN, "".join(f"{p.stem}\n" for p in paths))
     return paths, len(seams)
 
 
@@ -227,7 +235,7 @@ def problem(row):
     if not isinstance(touches, list) or not touches or not all(isinstance(t, str) and t for t in touches):
         return "a collapse needs touches: the files it changes"
     for path in [row["target"], *touches]:
-        why = check.path_problem(path.rstrip("/"))
+        why = check.path_problem(path) or ("starts or ends with a space" if path != path.strip() else None)
         if why:
             return f"the path '{path}' {why}"
     if row.get("reversible") not in REVERSIBLE:
@@ -267,9 +275,13 @@ def collect(registry_path, root, out):
             _, one = copy_types(by_id[sid], repo)
             row = {k: r[k] for k in (GUARD_FIELDS if r["verdict"] == "guard" else FIELDS) if k in r}
             row["one_language"] = one
+            if row["verdict"] == "collapse" and os.path.isdir(repo.root / row["target"]):
+                lines.append(f"- `{f.name}`: skipped an entry (the target '{row['target']}' is a folder, not a file): "
+                             f"{json.dumps(r)[:160]}")
+                counts["skipped"] += 1
+                continue
             if row["verdict"] == "collapse":  # the repo knows this better than the rater
-                full = repo.root / row["target"]
-                row["target_exists"] = os.path.exists(full) and repo.inside(full)
+                row["target_exists"] = repo.is_regular(row["target"])
                 if row["target_exists"] != r["target_exists"]:
                     corrected[sid] = f"- `{sid}`: the rater said the target `{row['target']}` " + (
                         "is a new file, but it exists." if row["target_exists"] else
@@ -292,7 +304,10 @@ def collect(registry_path, root, out):
     missing = sorted(set(by_id) - set(kept))
     counts["rated"] = len(rows)
     counts["missing"] = len(missing)
-    current = {p.stem for p in (base / "packets").glob("*.md")}
+    try:
+        current = set((base / LAST_RUN).read_text(encoding="utf-8").split())
+    except OSError:  # a folder an older seams wrote: every packet in it is from the last run
+        current = {p.stem for p in (base / "packets").glob("*.md")}
     earlier = sorted(sid for sid, stem in source.items() if stem not in current)
     counts["earlier"] = len(earlier)
     lines += [corrected[i] for i in sorted(corrected)]
