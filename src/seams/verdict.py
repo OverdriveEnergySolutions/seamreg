@@ -185,7 +185,7 @@ def write_packets(registry_path, root, out, batch=BATCH, ids=None):
     (base / "packets").mkdir(parents=True, exist_ok=True)
     (base / "results").mkdir(exist_ok=True)
     # The packets hold this machine's paths. A run that skipped `seams scan` may have no ignore above them.
-    (base / ".gitignore").write_text(MARK, encoding="utf-8")
+    (base / ".gitignore").write_bytes(MARK.encode())
     packets = list((base / "packets").glob("*.md"))
     last = max((_number(p) for p in packets + list((base / "results").glob("*.json"))), default=0)
     for old in packets:
