@@ -249,7 +249,7 @@ MARK = "*\n"
 def write(doc, out_dir, only_new=False):
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    (out / ".gitignore").write_text(MARK, encoding="utf-8")
+    (out / ".gitignore").write_bytes(MARK.encode())  # bytes: text mode on Windows would write "*\r\n"
     (out / "leads.json").write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
     (out / "leads.md").write_text(render_md(doc, only_new), encoding="utf-8")
     stale = out / "shown.json"  # what an older split showed; a new scan makes it wrong
