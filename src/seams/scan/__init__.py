@@ -7,7 +7,7 @@ Writes two files to the out folder (default .seams-scan/ in the repo root):
     leads.json   every lead, for the next stage (split). Format: LEADS_VERSION.
     leads.md     the same leads for a person or an agent, strongest first.
 
-The out folder holds a .gitignore of "*", so it never gets committed.
+The out folder holds a .gitignore that ignores everything in it (MARK), so it never gets committed.
 
 When the repo has a seams.json, each lead records the registered seams that
 already cover it ("covered_by"), and the report says how many registered seams
@@ -241,10 +241,16 @@ def render_md(doc, only_new=False):
     return "\n".join(out) + "\n"
 
 
+# The .gitignore in the output folder. It keeps the folder out of git, and it marks the folder as
+# seamreg's own: `seams` writes in a folder the user names only when it is empty or holds this file. The
+# comment line is what makes it seamreg's: other tools also write a .gitignore of a lone "*".
+MARK = "# made by seams\n*\n"
+
+
 def write(doc, out_dir, only_new=False):
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    (out / ".gitignore").write_text("*\n", encoding="utf-8")
+    (out / ".gitignore").write_bytes(MARK.encode())  # bytes: text mode on Windows would change the line endings
     (out / "leads.json").write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
     (out / "leads.md").write_text(render_md(doc, only_new), encoding="utf-8")
     stale = out / "shown.json"  # what an older split showed; a new scan makes it wrong
