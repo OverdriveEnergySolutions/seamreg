@@ -392,3 +392,68 @@ def test_the_docs_state_the_verdict_cost_the_code_uses():
     assert f"about ${verdict.COST}" in row and verdict.COST_RUN in row and f"{verdict.BATCH} seams per agent" in row
     assert f"{verdict.BATCH} seams per agent" in next(line for line in lines if line.startswith("| Verdict |"))
     assert cli.build_parser().parse_args(["verdict"]).batch == verdict.BATCH
+
+
+# From the second review of #5.
+
+def test_a_path_no_file_name_can_hold_skips_one_row_not_the_collect(tmp_path):
+    root = repo(tmp_path, [seam(1), seam(2)])
+    cli.main(["verdict", "--root", str(root)])
+    (root / ".seams-scan/verdict/results/vd-01.json").write_text(json.dumps([
+        collapse("s1", target="x\ud83d.py"), {"id": "s2", "verdict": "guard", "reason": "Apart."}]))
+    assert cli.main(["verdict", "--root", str(root), "--collect"]) == 0
+    doc = json.loads((root / ".seams-scan/verdict/verdicts.json").read_text())
+    assert [r["id"] for r in doc["verdicts"]] == ["s2"]
+    assert "holds a character no file name here can hold" in (root / ".seams-scan/verdict/verdict-report.md").read_text()
+
+
+def test_an_html_copy_makes_no_claim_about_imports(tmp_path):
+    assert verdict.copy_types(seam(1, ("app/views.py", "app/templates/order.html")), check.Repo(tmp_path))[1] is None
+    assert verdict.copy_types(seam(1, ("x.component.ts", "x.component.html")), check.Repo(tmp_path))[1] is None
+
+
+def test_no_git_command_is_named_as_that(tmp_path, monkeypatch, capsys):
+    root = repo(tmp_path, [seam(1)])
+    (root / ".git").mkdir()
+
+    def no_git(*a, **k):
+        raise FileNotFoundError(2, "No such file or directory", "git")
+    monkeypatch.setattr(verdict.subprocess, "run", no_git)
+    assert cli.main(["verdict", "--root", str(root)]) == 2
+    err = capsys.readouterr().err
+    assert "no git command" in err and "safe.directory" not in err
+
+
+def test_a_later_good_row_clears_an_earlier_problem(tmp_path):
+    root = repo(tmp_path, [seam(i) for i in range(1, 4)])
+    cli.main(["verdict", "--root", str(root)])
+    (root / ".seams-scan/verdict/results/vd-01.json").write_text(json.dumps(
+        [collapse("s1", target="a.py/"), collapse("s2", target="b.py/"), {"id": "s3", "verdict": "guard", "reason": "A."}]))
+    cli.main(["verdict", "--root", str(root), "--ids", "s1"])
+    (root / ".seams-scan/verdict/results/vd-02.json").write_text(json.dumps(
+        [{"id": "s1", "verdict": "guard", "reason": "Fixed."}]))
+    assert cli.main(["verdict", "--root", str(root), "--collect"]) == 0
+    report = (root / ".seams-scan/verdict/verdict-report.md").read_text()
+    assert "'a.py/'" not in report and "'b.py/'" in report  # s1 has a good row now, s2 still has none
+
+
+def test_no_seam_to_rate_writes_nothing_and_keeps_the_last_run(tmp_path, capsys):
+    root = repo(tmp_path, [seam(1)])
+    assert cli.main(["verdict", "--root", str(root)]) == 0
+    last = (root / ".seams-scan/verdict/last-run.txt").read_text()
+    (root / "empty.json").write_text(json.dumps({"schema_version": 1, "seams": []}))
+    capsys.readouterr()
+    assert cli.main(["verdict", "--root", str(root), "--registry", str(root / "empty.json")]) == 0
+    out = capsys.readouterr().out
+    assert "no seam to rate" in out and "Start one" not in out
+    assert (root / ".seams-scan/verdict/last-run.txt").read_text() == last
+
+
+def test_the_target_counts_among_the_files_a_collapse_touches(tmp_path):
+    root = repo(tmp_path, [seam(1)])
+    cli.main(["verdict", "--root", str(root)])
+    (root / ".seams-scan/verdict/results/vd-01.json").write_text(json.dumps(
+        [collapse("s1", target="new.py", target_exists=False, touches=["a.py", "b.py"])]))
+    assert cli.main(["verdict", "--root", str(root), "--collect"]) == 0
+    doc = json.loads((root / ".seams-scan/verdict/verdicts.json").read_text())
+    assert doc["verdicts"][0]["touches"] == ["new.py", "a.py", "b.py"]

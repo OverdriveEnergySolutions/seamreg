@@ -85,9 +85,10 @@ def copy_types(seam, repo):
             label = LANGUAGE.get(ext)
             if label:
                 langs.add(label)
-            elif kind_of(path) in ("doc", "config") or ext in (".sql", ".html"):
+            elif kind_of(path) in ("doc", "config") or ext == ".sql":
                 label, not_code = f"{ext or 'no extension'} file", True
             else:
+                # Such as .html, which can be a Django, Jinja or Angular template, so code's own copy.
                 label, unknown = f"{ext or 'no extension'} file of unknown type", True
             kinds[label] += 1
     if not_code or len(langs) > 1:
@@ -117,6 +118,9 @@ def _refuse_tracked(base, root):
         run = subprocess.run(["git", "-c", "safe.bareRepository=explicit", "-c", "core.fsmonitor=false",
                               "-C", str(top), "ls-files", "-z"], capture_output=True, timeout=60)
         failed = run.stderr.decode("utf-8", "replace").strip()[:200] if run.returncode else None
+    except FileNotFoundError:
+        raise ValueError(f"{top} is a git repo, but this machine has no git command, so seams cannot tell whether "
+                         f"the repo shipped {base}. Install git, then run this again. No rater has started") from None
     except (OSError, subprocess.TimeoutExpired) as e:
         failed = str(e)
     if failed is not None:
@@ -211,7 +215,8 @@ def write_packets(registry_path, root, out, batch=BATCH, ids=None):
         _write(p, "\n".join(rows))
         paths.append(p)
     # Earlier packets stay in the folder, so the collect step reads this list to tell the last run's results.
-    _write(base / LAST_RUN, "".join(f"{p.stem}\n" for p in paths))
+    if paths:
+        _write(base / LAST_RUN, "".join(f"{p.stem}\n" for p in paths))
     return paths, len(seams)
 
 
@@ -236,6 +241,10 @@ def problem(row):
         return "a collapse needs touches: the files it changes"
     for path in [row["target"], *touches]:
         why = check.path_problem(path) or ("starts or ends with a space" if path != path.strip() else None)
+        try:
+            os.fsencode(path)
+        except UnicodeError:
+            why = why or "holds a character no file name here can hold"
         if why:
             return f"the path '{path}' {why}"
     if row.get("reversible") not in REVERSIBLE:
@@ -254,7 +263,7 @@ def collect(registry_path, root, out):
     by_id = {s["id"]: s for s in data["seams"]}
     repo = check.Repo(root)
     lines, counts = [], collections.Counter()
-    kept, source, corrected = {}, {}, {}
+    kept, source, corrected, bad = {}, {}, {}, {}
     for f in sorted((base / "results").glob("*.json"), key=lambda p: (_number(p), p.name)):
         counts["files"] += 1
         try:
@@ -269,17 +278,24 @@ def collect(registry_path, root, out):
             sid = r.get("id") if isinstance(r, dict) else None
             why = "unknown id" if not isinstance(sid, str) or sid not in by_id else problem(r)
             if why:
-                lines.append(f"- `{f.name}`: skipped an entry ({why}): {json.dumps(r)[:160]}")
+                text = f"- `{f.name}`: skipped an entry ({why}): {json.dumps(r)[:160]}"
+                if why == "unknown id":
+                    lines.append(text)
+                else:  # a later good row for this seam clears it
+                    bad.setdefault(sid, []).append(text)
                 counts["skipped"] += 1
                 continue
             _, one = copy_types(by_id[sid], repo)
             row = {k: r[k] for k in (GUARD_FIELDS if r["verdict"] == "guard" else FIELDS) if k in r}
             row["one_language"] = one
             if row["verdict"] == "collapse" and os.path.isdir(repo.root / row["target"]):
-                lines.append(f"- `{f.name}`: skipped an entry (the target '{row['target']}' is a folder, not a file): "
-                             f"{json.dumps(r)[:160]}")
+                bad.setdefault(sid, []).append(f"- `{f.name}`: skipped an entry (the target '{row['target']}' is a "
+                                               f"folder, not a file): {json.dumps(r)[:160]}")
                 counts["skipped"] += 1
                 continue
+            bad.pop(sid, None)
+            if row["verdict"] == "collapse" and row["target"] not in row["touches"]:
+                row["touches"] = [row["target"], *row["touches"]]  # the brief counts the target as a file it touches
             if row["verdict"] == "collapse":  # the repo knows this better than the rater
                 row["target_exists"] = repo.is_regular(row["target"])
                 if row["target_exists"] != r["target_exists"]:
@@ -310,6 +326,7 @@ def collect(registry_path, root, out):
         current = {p.stem for p in (base / "packets").glob("*.md")}
     earlier = sorted(sid for sid, stem in source.items() if stem not in current)
     counts["earlier"] = len(earlier)
+    lines += [text for i in sorted(bad) for text in bad[i]]
     lines += [corrected[i] for i in sorted(corrected)]
     return _report(rows, by_id, lines, missing, earlier), counts
 

@@ -7,7 +7,7 @@ description: Build or refresh a repo's seams registry (seams.json) with a full r
 
 A **seam** is one piece of knowledge kept in two or more files that must agree. A **tie** is an automated check that fails when the copies drift. The `seams` skill holds the full definitions, the commands and the rules for entries. Read it first.
 
-This workflow spends real money: one reviewer agent per packet, one drift checker per seam, and the lead check and risk re-rating after them. Step 3 shows the user the presets with this repo's cost and waits for a choice. After that, a plugin hook refuses any seamreg agent that does not start at its step's model and effort. Never skip the choice.
+This workflow spends real money: one reviewer agent per packet, one drift checker per seam, and the lead check and risk re-rating after them. Step 3 shows the user the presets with this repo's cost and waits for a choice. After that, a plugin hook refuses any agent of these steps that does not start at its step's model and effort. Never skip the choice.
 
 ## Presets and the run record
 
