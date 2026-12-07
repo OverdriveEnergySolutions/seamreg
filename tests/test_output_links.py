@@ -315,11 +315,8 @@ def test_out_may_not_be_the_repo_or_a_folder_above_it(repo, monkeypatch, capsys,
     for out in (".", str(root), "..", str(root.parent)):  # the last one is above the repo
         typed = ["--root", ".."] if out != "." else []
         code = cli.main([command, *COMMANDS[command], *typed, "--out", out])
-        refused = "the repo or a folder above it" in capsys.readouterr().err
-        if command in cli.ONLY_READ:  # it only reads, so it may read there
-            assert not refused
-        else:
-            assert code == 2 and refused
+        # Even a command that only reads: the link check would walk the whole repo.
+        assert code == 2 and "the repo or a folder above it" in capsys.readouterr().err
     assert (sorted(p.name for p in root.iterdir()), (root / ".gitignore").read_text()) == before
 
 
@@ -483,15 +480,56 @@ def test_a_typed_out_through_a_shipped_link_is_named_as_a_link(repo, monkeypatch
     assert sorted(os.listdir(tmp_path / "docs")) == ["mine.md"]
 
 
-def test_rerate_collect_in_a_new_folder_does_not_crash(repo, tmp_path):
+@pytest.mark.parametrize("step", ["rerate", "verify", "tie"])
+def test_collect_with_no_results_says_so_and_changes_nothing(repo, tmp_path, capsys, step):
     root, _ = repo
-    assert isinstance(cli.main(["rerate", "--collect", "--root", str(root), "--out", str(tmp_path / "new")]), int)
+    before = (root / "seams.json").read_bytes()
+    for out in (tmp_path / "typo", tmp_path / "empty"):
+        if out.name == "empty":
+            out.mkdir()
+        assert cli.main([step, "--collect", "--root", str(root), "--out", str(out)]) == 2
+        assert "nothing to collect" in capsys.readouterr().err
+        assert not os.listdir(out) if out.exists() else True
+    assert not (tmp_path / "typo").exists()
+    assert (root / "seams.json").read_bytes() == before
+
+
+def test_a_root_that_is_a_file_is_not_an_out_problem(tmp_path, capsys):
+    (tmp_path / "afile").write_text("x\n")
+    assert cli.main(["scan", "--root", str(tmp_path / "afile")]) != 0
+    assert "--out" not in capsys.readouterr().err
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows drops '..' before it follows a link")
+def test_dot_dot_after_a_link_goes_up_from_where_the_link_led(repo, tmp_path, monkeypatch, capsys):
+    root, _ = repo
+    (tmp_path / "a/b").mkdir(parents=True)
+    (tmp_path / "a/x").write_text("a file\n")
+    (tmp_path / "here").mkdir()
+    (tmp_path / "here/mylink").symlink_to(tmp_path / "a/b")
+    monkeypatch.chdir(tmp_path / "here")
+    assert cli.main(["scan", "--root", str(root), "--out", "mylink/../x"]) == 2
+    assert "a/x is a file, not a folder" in capsys.readouterr().err
+    (tmp_path / "here/x").write_text("a file here, which the old text walk looked at\n")
+    assert cli.main(["scan", "--root", str(root), "--out", "mylink/../y"]) == 0, capsys.readouterr().err
+    assert (tmp_path / "a/y/.gitignore").read_bytes() == MARK
+
+
+def test_a_link_in_a_folder_a_read_only_command_reads_says_it_reads(repo, capsys):
+    root, _ = repo
+    (root / ".seams-scan").mkdir()
+    (root / ".seams-scan/x").symlink_to("nowhere")
+    assert cli.main(["next", "--root", str(root)]) == 2
+    err = capsys.readouterr().err
+    assert "`seams next` reads there" in err and "can write" not in err
 
 
 def test_the_default_folder_has_one_name():
-    import inspect
-    src = inspect.getsource(cli)
-    assert src.count('".seams-scan"') == 1  # OUT_DIR
+    import seams
+    top = __import__("pathlib").Path(seams.__file__).parent
+    found = {p.relative_to(top).as_posix(): p.read_text(encoding="utf-8").count('".seams-scan"')
+             for p in top.rglob("*.py")}
+    assert {name: n for name, n in found.items() if n} == {"__init__.py": 1}  # OUT_DIR
 
 
 def test_a_failed_command_does_not_mark_the_empty_folder_it_was_given(repo, tmp_path):
@@ -730,7 +768,7 @@ def test_an_upgraded_folder_with_the_old_mark_is_told_to_replace_it(repo, tmp_pa
     (out / "leads.json").write_text("{}")
     (out / ".gitignore").write_text("*\n")  # what scan wrote before
     assert cli.main(["scan", "--root", str(root), "--out", str(out)]) == 2
-    assert "replace that file with exactly these two lines" in capsys.readouterr().err
+    assert "replace that file with a UTF-8 text file of exactly these two lines" in capsys.readouterr().err
     for command in sorted(cli.ONLY_READ):  # a command that only reads may still read it
         cli.main([command, "--root", str(root), "--out", str(out)])
         assert "did not make" not in capsys.readouterr().err
