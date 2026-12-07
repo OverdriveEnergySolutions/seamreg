@@ -1,5 +1,5 @@
 {
-  "description": "seamreg: during a paid run, refuse a seamreg agent that does not start at its step's model and effort, and record what each one really costs. Both do nothing outside an open run.",
+  "description": "seamreg: during a paid run, refuse a seamreg agent of a preset step that does not start at its step's model and effort, and record what each one really costs. Both do nothing outside an open run, and neither covers a verdict rater, which is in no preset.",
   "hooks": {
     "PreToolUse": [
       {

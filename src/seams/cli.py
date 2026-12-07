@@ -10,6 +10,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -306,6 +307,43 @@ def cmd_rerate(args):
     return 0
 
 
+def cmd_verdict(args):
+    from seams import verdict
+
+    out = _out(args)
+    reg = Path(args.registry) if args.registry else Path(args.root) / checker.REGISTRY
+    if not reg.exists():
+        print(f"seams: no {reg}.", file=sys.stderr)
+        return 2
+    try:
+        if args.collect:
+            if _no_results(out, "verdict"):
+                return 2
+            lines, counts = verdict.collect(reg, args.root, out)
+            report = out / "verdict" / "verdict-report.md"
+            verdict._write(report, "# Verdict report\n\n" + "\n".join(lines) + "\n")
+            print(f"{counts['rated']} seams have a verdict from {counts['files']} file(s): {counts['guard']} guard, "
+                  f"{counts['collapse']} collapse ({counts['reversible_easy']} easy to undo). {counts['missing']} have "
+                  f"none. {counts['earlier']} are from an earlier run. Written to {out / 'verdict' / verdict.OUTPUT}. Report: {report}. The registry is unchanged.")
+            return 0
+        ids = None if args.ids is None else [i.strip() for i in args.ids.split(",") if i.strip()]
+        paths, n = verdict.write_packets(reg, args.root, out, args.batch, ids=ids)
+    except ValueError as e:
+        print(f"seams: {e}", file=sys.stderr)
+        return 2
+    again = "".join(f" --{k} {shlex.quote(v)}" for k, v in (("root", args.root if args.root != "." else None),
+                                                           ("out", args.out), ("registry", args.registry)) if v)
+    if not paths:
+        print("seams: no seam to rate, so no packet was written and no rater needs to start.")
+        return 0
+    which = f"{paths[0].name}" if len(paths) == 1 else f"{paths[0].name} to {paths[-1].name}"
+    print(f"{len(paths)} new verdict packet(s) in {out / 'verdict' / 'packets'}: {which}. Start one seam-verdict-rater "
+          f"agent for each new packet, then run `seams verdict --collect{again}`.")
+    print(f"Cost: about ${n * verdict.COST:.2f} for {n} seam(s) with Opus at medium effort (measured on "
+          f"{verdict.COST_RUN}).")
+    return 0
+
+
 def _no_results(out, step):
     """True, after a message, when --collect has no results to read: a typo in --out, a step that was not
     run, or agents that have not written yet. Without this, collect would report 0 results as a success
@@ -381,7 +419,7 @@ WRITES = {
     "init": (checker.REGISTRY,), "baseline": ("seams.baseline.json",),
     "merge": (checker.REGISTRY, "seams.baseline.json"), "apply": (checker.REGISTRY, "seams.baseline.json"),
     "verify": (checker.REGISTRY,), "rerate": (checker.REGISTRY,), "tie": (checker.REGISTRY,),
-    "scan": (), "split": (), "report-miss": (), "looked-at": (), "presets": (), "run": (), "spend": (), "next": (),
+    "scan": (), "split": (), "verdict": (), "report-miss": (), "looked-at": (), "presets": (), "run": (), "spend": (), "next": (),
     "triage": (),
 }
 
@@ -1080,6 +1118,16 @@ def build_parser():
     p.add_argument("--batch", type=int, default=30, help="seams per packet (default 30)")
     p.add_argument("--collect", action="store_true", help="write the raters' risks into the registry")
     p.set_defaults(func=cmd_rerate)
+
+    p = sub.add_parser("verdict", help="for each recorded seam, advice: guard its copies, or collapse them into one place")
+    p.add_argument("--root", default=".")
+    p.add_argument("--out", help="the scan's output folder (default: <root>/.seams-scan)")
+    p.add_argument("--registry", help="registry to read (default: <root>/seams.json). It is never changed")
+    p.add_argument("--ids", help="give verdicts for these seam ids only, comma-separated")
+    from seams.verdict import BATCH
+    p.add_argument("--batch", type=int, default=BATCH, help=f"seams per packet (default {BATCH})")
+    p.add_argument("--collect", action="store_true", help="check the agents' verdicts and write verdicts.json")
+    p.set_defaults(func=cmd_verdict)
 
     p = sub.add_parser("mcp", help="run the registry lookups as an MCP server on stdio, for any agent")
     p.add_argument("--root", default=".")

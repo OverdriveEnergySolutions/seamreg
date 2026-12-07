@@ -368,6 +368,56 @@
       ],
       "consequence": "An agent reads only the In force list, so it follows a superseded record or misses a new one.",
       "risk": "low"
+    },
+    {
+      "id": "verdict-output-format",
+      "title": "Verdict output format: brief and collector",
+      "kind": "contract",
+      "must_agree": "The JSON example in the verdict brief has exactly the fields and values the collector accepts, for a guard and for a collapse.",
+      "copies": [
+        {
+          "path": "src/seams/verdict-brief.md",
+          "symbol": "## Output"
+        },
+        {
+          "path": "src/seams/verdict.py",
+          "symbol": "FIELDS = (\"id\", \"verdict\", \"collapse_by\""
+        }
+      ],
+      "consequence": "Raters write a field or value the collector skips, so their verdicts are dropped from verdicts.json.",
+      "ties": [
+        {
+          "path": "tests/test_verdict.py",
+          "test": "test_brief_example_matches_what_collect_accepts",
+          "covers": "all"
+        }
+      ],
+      "risk": "medium"
+    },
+    {
+      "id": "verdict-cost",
+      "title": "Verdict pass cost and batch: code and docs",
+      "kind": "mirror",
+      "must_agree": "The verdict pass's cost per seam, the run it was measured on, and the seams per packet are the same in the code and in docs/passes.md.",
+      "copies": [
+        {
+          "path": "src/seams/verdict.py",
+          "symbol": "COST = "
+        },
+        {
+          "path": "docs/passes.md",
+          "symbol": "| Verdict, per seam |"
+        }
+      ],
+      "consequence": "A new measurement updates one copy, so the cost seams verdict prints and the cost the docs state disagree.",
+      "ties": [
+        {
+          "path": "tests/test_verdict.py",
+          "test": "test_the_docs_state_the_verdict_cost_the_code_uses",
+          "covers": "all"
+        }
+      ],
+      "risk": "low"
     }
   ]
 }
