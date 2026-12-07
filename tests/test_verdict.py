@@ -457,3 +457,35 @@ def test_the_target_counts_among_the_files_a_collapse_touches(tmp_path):
     assert cli.main(["verdict", "--root", str(root), "--collect"]) == 0
     doc = json.loads((root / ".seams-scan/verdict/verdicts.json").read_text())
     assert doc["verdicts"][0]["touches"] == ["new.py", "a.py", "b.py"]
+
+
+# From the third review of #5.
+
+def test_deeply_nested_results_are_a_file_that_could_not_be_read(tmp_path):
+    root = repo(tmp_path, [seam(1), seam(2)])
+    cli.main(["verdict", "--root", str(root)])
+    res = root / ".seams-scan/verdict/results"
+    (res / "vd-01.json").write_text(json.dumps([{"id": "s2", "verdict": "guard", "reason": "Apart."}]))
+    (res / "vd-02.json").write_text("[" * 100000 + "]" * 100000)
+    assert cli.main(["verdict", "--root", str(root), "--collect"]) == 0
+    doc = json.loads((root / ".seams-scan/verdict/verdicts.json").read_text())
+    assert [r["id"] for r in doc["verdicts"]] == ["s2"]
+    assert "`vd-02.json`: could not be read" in (root / ".seams-scan/verdict/verdict-report.md").read_text()
+
+
+def test_a_data_file_that_code_can_import_makes_no_claim(tmp_path):
+    for data in ("shared/limits.json", "config/limits.yaml", "limits.toml"):
+        assert verdict.copy_types(seam(1, ("src/constants.ts", data)), check.Repo(tmp_path))[1] is None
+    assert verdict.copy_types(seam(1, ("src/constants.ts", "README.md")), check.Repo(tmp_path))[1] is False
+
+
+def test_a_folder_among_the_touched_files_skips_the_row(tmp_path):
+    root = repo(tmp_path, [seam(1), seam(2)])
+    (root / "app/orders").mkdir(parents=True)
+    cli.main(["verdict", "--root", str(root)])
+    (root / ".seams-scan/verdict/results/vd-01.json").write_text(json.dumps(
+        [collapse("s1", touches=["app/orders", "a.py"]), collapse("s2")]))
+    assert cli.main(["verdict", "--root", str(root), "--collect"]) == 0
+    doc = json.loads((root / ".seams-scan/verdict/verdicts.json").read_text())
+    assert [r["id"] for r in doc["verdicts"]] == ["s2"]
+    assert "'app/orders' is a folder, not a file" in (root / ".seams-scan/verdict/verdict-report.md").read_text()

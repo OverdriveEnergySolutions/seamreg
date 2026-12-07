@@ -85,6 +85,8 @@ def copy_types(seam, repo):
             label = LANGUAGE.get(ext)
             if label:
                 langs.add(label)
+            elif ext in DATA:  # code in most languages imports or loads it, so it may serve as the one place
+                label, unknown = f"{ext} file", True
             elif kind_of(path) in ("doc", "config") or ext == ".sql":
                 label, not_code = f"{ext or 'no extension'} file", True
             else:
@@ -94,6 +96,9 @@ def copy_types(seam, repo):
     if not_code or len(langs) > 1:
         return kinds, False
     return kinds, None if unknown else True
+
+
+DATA = (".json", ".jsonc", ".yaml", ".yml", ".toml")
 
 
 ONE_LANGUAGE = {
@@ -268,8 +273,8 @@ def collect(registry_path, root, out):
         counts["files"] += 1
         try:
             rows = check.load(f)
-        except (ValueError, OSError) as e:
-            lines.append(f"- `{f.name}`: could not be read: {e}")
+        except (ValueError, OSError, RecursionError) as e:
+            lines.append(f"- `{f.name}`: could not be read: {type(e).__name__ if isinstance(e, RecursionError) else e}")
             continue
         if not isinstance(rows, list):
             lines.append(f"- `{f.name}`: not a JSON array")
@@ -288,9 +293,11 @@ def collect(registry_path, root, out):
             _, one = copy_types(by_id[sid], repo)
             row = {k: r[k] for k in (GUARD_FIELDS if r["verdict"] == "guard" else FIELDS) if k in r}
             row["one_language"] = one
-            if row["verdict"] == "collapse" and os.path.isdir(repo.root / row["target"]):
-                bad.setdefault(sid, []).append(f"- `{f.name}`: skipped an entry (the target '{row['target']}' is a "
-                                               f"folder, not a file): {json.dumps(r)[:160]}")
+            folder = next((p for p in [row.get("target"), *row.get("touches", [])]
+                           if row["verdict"] == "collapse" and os.path.isdir(repo.root / p)), None)
+            if folder is not None:
+                bad.setdefault(sid, []).append(f"- `{f.name}`: skipped an entry ('{folder}' is a folder, not a file): "
+                                               f"{json.dumps(r)[:160]}")
                 counts["skipped"] += 1
                 continue
             bad.pop(sid, None)
