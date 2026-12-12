@@ -442,6 +442,8 @@ def test_the_map_is_left_out_for_a_registry_that_is_not_the_roots(tmp_path, caps
     for reg, named in ((root / "other.json", False), (root / "seams.json", True)):
         assert check.main(["--root", str(root), "--registry", str(reg), "--notes"]) == 0, capsys.readouterr().out
         assert ("OrderStatus" in "".join(f.read_text() for f in root.rglob("CLAUDE.md"))) is named
+        # The plain check plans the notes the same way, so it does not call the notes it just wrote out of date.
+        assert check.main(["--root", str(root), "--registry", str(reg)]) == 0, capsys.readouterr().out
 
 
 def test_a_path_git_refuses_does_not_hide_the_ignored_ones(tmp_path):

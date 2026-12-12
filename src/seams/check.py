@@ -1525,7 +1525,7 @@ def all_errors(data, root, notes=True, links=True):
     errors = check(data, root, repo) + settings_errors(root) + primitives_errors(root, data, repo, links)
     if errors or not notes or not data.get("notes"):
         return errors
-    want, bad, _ = plan_notes(data, root, repo)
+    want, bad, _ = plan_notes(data, root, repo, links=links)
     local = _ignored_among(root, [*want, *bad])  # CI never sees these
     return [e for f, e in bad.items() if f not in local] + [
         f"{rel}: the note is {'missing' if not (Path(root) / rel).exists() else 'out of date'}. "
