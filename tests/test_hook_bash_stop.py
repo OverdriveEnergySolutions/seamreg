@@ -264,3 +264,31 @@ def test_bash_and_stop_hooks_name_the_primitive(repo):
         bash(repo, "cat web/status.ts")["hookSpecificOutput"]["additionalContext"]
     (repo / "api/status.py").write_text("changed\n")
     assert "primitive: StatusList" in stop(repo)["reason"]
+
+
+# From the second review of #14.
+
+def test_stop_names_a_block_edited_by_hand(repo):
+    data = json.loads((repo / "seams.json").read_text())
+    (repo / "seams.json").write_text(json.dumps({**data, "notes": "claude-md"}))
+    assert check.main(["--root", str(repo), "--notes"]) == 0
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "notes")
+    block = next(p for p in repo.rglob("CLAUDE.md") if check.BLOCK_START in p.read_text())
+    block.write_text(block.read_text().replace(SEAM["must_agree"], "Edited by hand."))
+    assert check.main(["--root", str(repo)]) == 1  # what CI says
+    assert "the note is out of date" in stop(repo)["reason"]
+
+
+def test_a_gitignore_change_makes_the_hook_check_the_notes(repo, monkeypatch):
+    data = json.loads((repo / "seams.json").read_text())
+    (repo / "seams.json").write_text(json.dumps({**data, "notes": "claude-md"}))
+    assert check.main(["--root", str(repo), "--notes"]) == 0
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "notes")
+    calls = []
+    real = check.plan_notes
+    monkeypatch.setattr(check, "plan_notes", lambda *a, **k: calls.append(1) or real(*a, **k))
+    (repo / ".gitignore").write_text("web/CLAUDE.md\n")
+    stop(repo)
+    assert calls == [1]

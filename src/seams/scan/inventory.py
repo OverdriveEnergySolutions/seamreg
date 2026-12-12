@@ -146,7 +146,7 @@ class Lead:
 def _git_files(root):
     try:
         run = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            [*check.GIT, "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
             capture_output=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired):
         return None

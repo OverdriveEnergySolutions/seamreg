@@ -850,10 +850,13 @@ def about(data, text):
     return found
 
 
+# Every git command seamreg runs starts with this. The two settings keep git from running a command that
+# a config shipped in the repo's files names: a bare repo's config, or core.fsmonitor.
+GIT = ("git", "-c", "safe.bareRepository=explicit", "-c", "core.fsmonitor=false")
+
+
 def _git(root, *a):
-    # The two settings keep git from running a command that a config shipped in the repo's files names.
-    return subprocess.run(["git", "-c", "safe.bareRepository=explicit", "-c", "core.fsmonitor=false", "-C", str(root), *a],
-                          capture_output=True, text=True, timeout=60)
+    return subprocess.run([*GIT, "-C", str(root), *a], capture_output=True, text=True, timeout=60)
 
 
 def _git_staged(root):
@@ -1008,15 +1011,18 @@ def run_stop_hook(stdin, root=None):
                     f"`python3 {_me(root)}` until it says ok:\n" + "\n".join(f"- {e}" for e in bad[:10])
                     + f"\nA seam's kind is one of: {', '.join(KINDS)}."}
         base, base_ref = _branch_base(root) or ("HEAD", "<base branch>")
-        raw = drop_note_only(root, _worktree_changes(root, base), base, new_from_index=False)
+        every = _worktree_changes(root, base)
+        raw = drop_note_only(root, every, base, new_from_index=False)
         changed = sorted({r for r in (relative(f, root) for f in raw) if r})
+        # A hand edit inside a note leaves no other change, but CI still calls that note out of date.
+        touched = sorted({r for r in (relative(f, root) for f in every) if r})
         partial = [(s, h, r) for s, h, r in lookup(data, changed) if r]
         prims = primitives_for(root)
     except Exception:
         return None
     me = _me(root)
     try:  # on its own, so a problem here never hides the copies left behind
-        errors = all_errors(data, root, notes=any(_feeds_notes(c) for c in changed)) if changed else []
+        errors = all_errors(data, root, notes=any(_feeds_notes(c) for c in touched)) if touched else []
     except Exception as e:
         errors = [f"the check itself stopped: {type(e).__name__}: {e}"]
     own = [c for c in changed if c not in (REGISTRY, PRIMITIVES) and not c.startswith(NOTES_DIR + "/")]
@@ -1073,7 +1079,8 @@ def _me(root):
 
 def _feeds_notes(path):
     """True for a file whose change can leave a note out of date."""
-    return (path in (REGISTRY, PRIMITIVES) or path.rsplit("/", 1)[-1] in ("CLAUDE.md", "AGENTS.md")
+    # .gitignore decides which CLAUDE.md files can hold a block, since an ignored one never reaches CI.
+    return (path in (REGISTRY, PRIMITIVES) or path.rsplit("/", 1)[-1] in ("CLAUDE.md", "AGENTS.md", ".gitignore")
             or any(_owned_note_file(m, path) for m in NOTE_FILES))
 
 
@@ -1265,8 +1272,7 @@ def _ignored_among(root, rels):
     def check_ignore(paths):
         """git's answer for `paths`, or None when git stopped before it judged them all."""
         try:
-            run = subprocess.run(["git", "-c", "safe.bareRepository=explicit", "-c", "core.fsmonitor=false", "-C",
-                                  str(root), "check-ignore", "-z", "--stdin"],
+            run = subprocess.run([*GIT, "-C", str(root), "check-ignore", "-z", "--stdin"],
                                  input=b"".join(os.fsencode(a) + b"\0" for a in paths), capture_output=True, timeout=60)
         except (OSError, subprocess.TimeoutExpired, UnicodeEncodeError):
             return None

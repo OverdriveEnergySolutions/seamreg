@@ -295,3 +295,15 @@ def test_validator_implements_every_keyword_the_schema_uses():
         types = node.get("type", [])
         for t in types if isinstance(types, list) else [types]:
             assert t in check._TYPES, t
+
+
+
+def test_every_git_command_starts_with_the_safe_settings():
+    # A git command without them can run a command that a config in the scanned repo names.
+    import re
+    from pathlib import Path
+    src = Path(check.__file__).parent
+    found = [f"{p.relative_to(src)}:{n}" for p in src.rglob("*.py")
+             for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1)
+             if re.search(r"""[\[(]\s*["']git["']\s*,""", line) and "GIT = (" not in line]
+    assert found == []
