@@ -356,7 +356,7 @@ def test_another_registry_is_not_held_to_the_maps_seams(tmp_path, capsys):
     assert check.main(["--root", str(root), "--registry", str(root / "seams.json")]) == 1
 
 
-def test_notes_find_the_copy_wherever_init_put_it(tmp_path, capsys):
+def test_notes_find_the_copy_wherever_init_put_it(tmp_path, capsys, monkeypatch):
     root = repo(tmp_path, [prim()])
     cli.main(["init", "--root", str(root), "--checker", "tools/check_seams.py"])
     set_notes(root, "rules")
@@ -367,7 +367,17 @@ def test_notes_find_the_copy_wherever_init_put_it(tmp_path, capsys):
     assert "warning" not in capsys.readouterr().err
     copy.write_text(current.replace(f'__version__ = "{check.__version__}"', '__version__ = "0.3.0"'))
     cli.main(["notes", "--root", str(root)])
-    assert "seams init --upgrade --checker tools/check_seams.py" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "--checker tools/check_seams.py" in err
+    # The command it prints works from the folder it was run in, not only from the root.
+    import re
+    import shlex
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    command = shlex.split(re.search(r"`(seams init [^`]+)`", err).group(1))
+    assert cli.main(command[1:]) == 0
+    assert copy.read_text() == current and not any(elsewhere.iterdir())
 
 
 def test_a_newer_copy_is_never_replaced_by_an_older_one(tmp_path, capsys):
@@ -496,3 +506,120 @@ def test_the_checker_is_looked_for_once_however_many_notes_are_stale(tmp_path, m
     monkeypatch.setattr(check, "__file__", "/usr/lib/python3/site-packages/seams/check.py")
     errors = check.all_errors(check.load(root / "seams.json"), root)
     assert sum("the note is missing" in e for e in errors) == 4 and calls == [1]
+
+
+
+# From /code-review max 14.
+
+def _git(root, *a):
+    import subprocess
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True)
+
+
+def test_md_text_and_path_keep_a_line_break_from_ending_the_code_span():
+    for out in (check._md_text("see `a\n\n@octocat <b>x</b>\n\nb` end"), check._md_path("a\n\n@octocat <b>x</b>\n\nb"),
+                check._md_text("x\r\n# heading")):
+        assert "\n" not in out and "\r" not in out
+
+
+def test_the_block_names_the_primitive_as_it_is(tmp_path):
+    root = repo(tmp_path, [prim(name="@acme/ui & <Status>\nlist")])
+    set_notes(root, "claude-md")
+    assert check.main(["--root", str(root), "--notes"]) == 0
+    assert "Primitive: @acme/ui & <Status> list (" in (root / "CLAUDE.md").read_text()
+
+
+def test_a_block_whose_home_git_ignores_is_named_in_a_warning(tmp_path, capsys):
+    if not shutil.which("git"):
+        pytest.skip("needs git")
+    root = repo(tmp_path, [prim()])
+    set_notes(root, "claude-md")
+    _git(root, "init", "-q")
+    (root / ".gitignore").write_text("CLAUDE.md\n")
+    (root / "CLAUDE.md").write_text("Mine.\n")
+    capsys.readouterr()
+    assert check.main(["--root", str(root), "--notes"]) == 0
+    assert "CLAUDE.md is ignored by git, so its seams block stays on this machine" in capsys.readouterr().err
+
+
+def test_a_rule_on_this_machine_only_does_not_hide_a_stale_note(tmp_path, capsys):
+    if not shutil.which("git"):
+        pytest.skip("needs git")
+    root = repo(tmp_path, [prim()])
+    set_notes(root, "claude-md")
+    _git(root, "init", "-q")
+    with open(root / ".git/info/exclude", "a") as fh:
+        fh.write("CLAUDE.md\n")
+    assert check.main(["--root", str(root)]) == 1  # CI has no such rule, so it calls the block missing
+    assert "the note is missing" in capsys.readouterr().out
+    capsys.readouterr()
+    assert check.main(["--root", str(root), "--notes"]) == 0
+    assert "ignored by a rule on this machine only" in capsys.readouterr().err
+    (root / ".gitignore").write_text("CLAUDE.md\n")  # the repo's own rule: CI leaves it out too
+    (root / "CLAUDE.md").unlink()
+    assert check.main(["--root", str(root)]) == 0
+    assert check._ignored_among(root, ["CLAUDE.md"], shared=True) == {"CLAUDE.md"}
+    (root / ".gitignore").write_text("other\n!CLAUDE.md\n")  # un-ignored by the repo
+    assert check._ignored_among(root, ["CLAUDE.md"]) == set()
+
+
+def test_a_junction_is_walked_as_a_link(tmp_path, monkeypatch):
+    # os.path.islink is False for a Windows junction, and its lstat says reparse point. The real thing is
+    # checked on Windows by hand; here the two halves are faked one at a time.
+    import stat
+    import types
+    real_lstat = os.lstat
+    fake = types.SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+    monkeypatch.setattr(check.os, "lstat", lambda p, *a, **k: fake if str(p).endswith("junction") else real_lstat(p, *a, **k))
+    assert check._is_link(str(tmp_path / "junction")) and not check._is_link(str(tmp_path))
+    monkeypatch.setattr(check.os, "lstat", real_lstat)
+    # The walk asks _is_link, not os.path.islink, so a loop through a junction is cut.
+    (tmp_path / "a.py").write_text("x\n")
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app/up").symlink_to(tmp_path)
+    monkeypatch.setattr(check.os.path, "islink", lambda p: False)
+    assert sorted(check.Repo(tmp_path).files()) == ["a.py"]
+
+
+def test_a_backward_range_is_worked_out_once_per_pattern():
+    check._backward_range.cache_clear()
+    for _ in range(3):
+        check._segment_match("x", "[user-id]")
+    assert check._backward_range.cache_info().misses == 1
+
+
+def test_find_copy_skips_an_installed_package_and_finds_a_copy_without_py(tmp_path):
+    root = repo(tmp_path, [prim()])
+    head = Path(check.__file__).read_text()
+    (root / "env/lib/python3.13/site-packages/seams").mkdir(parents=True)
+    (root / "env/lib/python3.13/site-packages/seams/check.py").write_text(head)
+    assert check.find_copy(root) is None
+    (root / "bin").mkdir()
+    (root / "bin/seams-check").write_text(head)
+    assert check.find_copy(root) == "bin/seams-check"
+    assert check._is_checker(root, "bin/seams-check") and not check._is_checker(
+        root, "env/lib/python3.13/site-packages/seams/check.py")
+
+
+def test_a_packet_asks_for_a_file_when_the_primitive_is_a_folder(tmp_path):
+    from seams import verdict
+    root = repo(tmp_path, [prim(code=["app"])])
+    s = check.load(root / "seams.json")["seams"][0]
+    prims = check.primitives_for(root)
+    assert "name one file in it as the target" in verdict._seam_md(1, s, check.Repo(root), prims)
+    (root / "seams.primitives.json").write_text(json.dumps({"primitives_version": 1, "primitives": [prim()]}))
+    assert "use it as the target" in verdict._seam_md(1, s, check.Repo(root), check.primitives_for(root))
+
+
+def test_the_map_with_an_unencodable_path_or_a_huge_number_is_a_problem_not_a_crash(tmp_path, capsys):
+    root = repo(tmp_path, [prim(code=["app/\ud83d.py"])])
+    assert check.main(["--root", str(root)]) == 1
+    assert "holds a character no file name can hold" in capsys.readouterr().out
+    (root / "seams.primitives.json").write_text('{"primitives_version": 1, "primitives": [], "x": ' + "9" * 5000 + "}")
+    assert check.main(["--root", str(root)]) == 1
+    assert "seams.primitives.json: cannot be read" in capsys.readouterr().out
+
+
+def test_the_mcp_check_says_it_covers_the_map_and_the_notes():
+    tool = next(t for t in check.MCP_TOOLS if t["name"] == "seams_check")
+    assert "primitive" in tool["description"] and "notes" in tool["description"]

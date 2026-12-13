@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import functools
 import subprocess
 import json
 import os
@@ -295,6 +296,8 @@ def _load_primitives(root):
         return None, [f"{PRIMITIVES}: not UTF-8 text. Save it as UTF-8."]
     except RecursionError:
         return None, [f"{PRIMITIVES}: nested too deeply to read"]
+    except ValueError as e:  # such as an integer too long to read
+        return None, [f"{PRIMITIVES}: cannot be read: {e}"]
     except OSError as e:
         return None, [f"{PRIMITIVES}: cannot be read: {e.strerror}"]
     errors = []
@@ -454,6 +457,10 @@ def path_problem(p):
         return "is absolute; use a path relative to the repo root"
     if any(c in p for c in "\n\r\t\0"):
         return "holds a control character"
+    try:
+        os.fsencode(p)
+    except UnicodeEncodeError:
+        return "holds a character no file name can hold, such as half of an emoji"
     parts = p.split("/")
     if ".." in parts:
         return "leaves the repo ('..')"
@@ -476,6 +483,7 @@ def _glob_match(parts, segs):
     return bool(segs) and _segment_match(segs[0], parts[0]) and _glob_match(parts[1:], segs[1:])
 
 
+@functools.lru_cache(maxsize=4096)  # asked for every file times every glob copy
 def _backward_range(pattern):
     """True when a [...] in `pattern` holds a range that runs backward, such as r-i in [user-id]."""
     for m in re.finditer(r"\[!?\]?[^\]]*\]", pattern):
@@ -484,6 +492,16 @@ def _backward_range(pattern):
         if any(a > b for a, b in re.findall(r"(.)-(.)", body)):
             return True
     return False
+
+
+def _is_link(path):
+    """True for a link to a folder. On Windows a junction counts too: os.path.islink is False for one, and
+    os.walk enters it all the same."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
 def _segment_match(name, pattern):
@@ -559,7 +577,7 @@ class Repo:
         start, real_of, seen = str(start), {}, set()
         for here, dirs, names in os.walk(start, followlinks=True):
             parent, name = os.path.split(here)
-            real = (os.path.join(real_of[parent], name) if parent in real_of and not os.path.islink(here)
+            real = (os.path.join(real_of[parent], name) if parent in real_of and not _is_link(here)
                     else os.path.realpath(here))
             if (real in seen or (real != str(self.real_root) and self.real_root not in Path(real).parents)
                     or (here != start and ".git" in names and _is_worktree(here))):
@@ -583,7 +601,7 @@ class Repo:
         full = self.root / rel
         try:
             return stat.S_ISREG(os.stat(full).st_mode) and self.inside(full)
-        except OSError:
+        except (OSError, ValueError):  # ValueError: a name the file system cannot hold
             return False
 
     def resolve(self, p):
@@ -774,9 +792,10 @@ def _md_plain(s):
 def _md_text(s):
     """Registry text, safe in a comment: no raw HTML, and no @mention that notifies anyone.
     A code span shows its text as it is (no HTML, no mentions), so it stays untouched:
-    an entity there would show as "&lt;"."""
+    an entity there would show as "&lt;". A line break becomes a space: a blank line would end a code
+    span before its closing backticks, and the rest would show as markdown, @mentions and all."""
     out, pos = [], 0
-    s = str(s)
+    s = re.sub(r"[\r\n]+", " ", str(s))
     for m in re.finditer(r"(`+)(?!`)(.+?)(?<!`)\1(?!`)", s, re.S):
         out += [_md_plain(s[pos:m.start()]), m.group(0)]
         pos = m.end()
@@ -784,7 +803,8 @@ def _md_text(s):
 
 
 def _md_path(p):
-    # A code span that holds a backtick needs a longer fence (CommonMark).
+    # A code span that holds a backtick needs a longer fence (CommonMark). A line break would end it early.
+    p = re.sub(r"[\r\n]+", " ", p)
     fence = "`" * (max((len(m) for m in re.findall(r"`+", p)), default=0) + 1)
     pad = " " if p.startswith("`") or p.endswith("`") else ""
     return f"{fence}{pad}{p}{pad}{fence}"
@@ -856,7 +876,9 @@ GIT = ("git", "-c", "safe.bareRepository=explicit", "-c", "core.fsmonitor=false"
 
 
 def _git(root, *a):
-    return subprocess.run([*GIT, "-C", str(root), *a], capture_output=True, text=True, timeout=60)
+    # git writes paths in UTF-8. Windows would read them in its own code page.
+    return subprocess.run([*GIT, "-C", str(root), *a], capture_output=True, encoding="utf-8",
+                          errors="surrogateescape", timeout=60)
 
 
 def _git_staged(root):
@@ -1021,18 +1043,22 @@ def run_stop_hook(stdin, root=None):
         prims = primitives_for(root)
     except Exception:
         return None
-    me = _me(root)
     try:  # on its own, so a problem here never hides the copies left behind
         errors = all_errors(data, root, notes=any(_feeds_notes(c, root) for c in touched)) if touched else []
     except Exception as e:
         errors = [f"the check itself stopped: {type(e).__name__}: {e}"]
-    own = [c for c in changed if c not in (REGISTRY, PRIMITIVES) and not c.startswith(NOTES_DIR + "/")]
+    own = [c for c in changed if c not in (REGISTRY, PRIMITIVES) and not c.startswith(NOTES_DIR + "/")
+           and not any(_owned_note_file(m, c) for m in NOTE_FILES)]
+    quiet = not own and not (partial and PRIMITIVES in changed)
+    if quiet and not errors:
+        return None
+    me = _me(root)  # only when the hook speaks: finding a moved copy of the checker can walk the whole repo
     broken = [f"`python3 {me}` fails. If a note is out of date, run it with `--notes` "
               "first. Then run it again and fix what it reports:\n" + "\n".join(f"- {e}" for e in errors[:10])
               ] if errors else []
-    if not own and not (partial and PRIMITIVES in changed):
+    if quiet:
         # Only the registry, the map or the notes changed: speak up only when that broke the check.
-        return {"decision": "block", "reason": "Before you finish: " + broken[0]} if broken else None
+        return {"decision": "block", "reason": "Before you finish: " + broken[0]}
     text = []
     if partial:
         text += ["Before you finish: your changes touch a copy of a seam (knowledge kept in more than one file that "
@@ -1045,6 +1071,7 @@ def run_stop_hook(stdin, root=None):
     return {"decision": "block", "reason": "\n\n".join(text + broken)}
 
 
+PACKAGE_DIRS = ("site-packages", "dist-packages")  # where an environment inside the repo installs packages
 CHECKER_HEAD = '"""Check a repo\'s seams registry (seams.json) against the repo.'  # how a copy of this file starts
 
 
@@ -1055,7 +1082,7 @@ def find_copy(root):
         return "scripts/seams_check.py"
     repo = Repo(root)
     for f in repo.files():
-        if f.endswith(".py"):
+        if _may_be_checker(f):
             try:
                 with open(repo.root / f, "rb") as fh:
                     head = fh.read(300).decode("utf-8", "replace")
@@ -1070,7 +1097,7 @@ def _me(root):
     """How a command in this repo names its copy of this file. Never raises: a hook uses it."""
     try:
         rel = relative(str(Path(__file__).resolve()), root)
-        if rel and not {"site-packages", *SKIP_DIRS} & set(rel.split("/")):
+        if rel and not {*PACKAGE_DIRS, *SKIP_DIRS} & set(rel.split("/")):
             return shlex.quote(rel)
         found = find_copy(root)  # run from the installed package, not from the repo's copy
         return shlex.quote(found) if found else "scripts/seams_check.py"
@@ -1085,9 +1112,16 @@ def _feeds_notes(path, root=None):
             or any(_owned_note_file(m, path) for m in NOTE_FILES) or (root is not None and _is_checker(root, path)))
 
 
+def _may_be_checker(rel):
+    """True for a file that can be the repo's copy of this checker: a .py file, or one with no extension, as
+    `seams init --checker bin/seams-check` writes. A file in an installed package is the tool, not the copy."""
+    parts = rel.split("/")
+    return not set(PACKAGE_DIRS) & set(parts) and (rel.endswith(".py") or "." not in parts[-1])
+
+
 def _is_checker(root, path):
     """True for a copy of this checker: its version decides what each note says, as `seams init --upgrade` shows."""
-    if not path.endswith(".py"):
+    if not _may_be_checker(path):
         return False
     try:
         with open(os.path.join(root, path), "rb") as fh:
@@ -1216,7 +1250,7 @@ def _block(entries, prims=None):
         seam, here = by_seam[sid]
         others = [c["path"] for c in seam["copies"] if c["path"] not in here]
         also = f" Elsewhere: {', '.join(_md_path(o) for o in others)}." if others else ""
-        prim = (f" Primitive: {_md_text(prims[sid]['name'])} ({', '.join(_md_path(c) for c in prims[sid]['code'])}),"
+        prim = (f" Primitive: {' '.join(str(prims[sid]['name']).split())} ({', '.join(_md_path(c) for c in prims[sid]['code'])}),"
                 " reuse it." if prims and sid in prims else "")
         lines.append(f"- **{sid}** ({seam['risk']}): {seam['must_agree']} "
                      f"Here: {', '.join(_md_path(h) for h in sorted(here))}.{also}{prim}")
@@ -1270,8 +1304,10 @@ def _eol(old_raw):
     return "\r\n" if old_raw and b"\r\n" in old_raw else "\n"
 
 
-def _ignored_among(root, rels):
-    """The paths among `rels` that git ignores, so only this machine has them."""
+def _ignored_among(root, rels, shared=False):
+    """The paths among `rels` that git ignores, so a commit leaves them out. With `shared`, only those that a
+    .gitignore in the repo ignores: a clone, such as CI's, has those rules, and none from .git/info/exclude
+    or the global excludes file."""
     ask = {}
     for rel in rels:
         # git refuses a question about a path behind a link, so ask about the link.
@@ -1284,7 +1320,7 @@ def _ignored_among(root, rels):
     def check_ignore(paths):
         """git's answer for `paths`, or None when git stopped before it judged them all."""
         try:
-            run = subprocess.run([*GIT, "-C", str(root), "check-ignore", "-z", "--stdin"],
+            run = subprocess.run([*GIT, "-C", str(root), "check-ignore", "-v", "-z", "--stdin"],
                                  input=b"".join(os.fsencode(a) + b"\0" for a in paths), capture_output=True, timeout=60)
         except (OSError, subprocess.TimeoutExpired, UnicodeEncodeError):
             return None
@@ -1293,7 +1329,16 @@ def _ignored_among(root, rels):
     said = check_ignore(ask)
     if said is None:  # git stops the whole run at one path it cannot judge, such as one in a submodule
         said = b"".join(check_ignore([a]) or b"" for a in ask)
-    return {rel for a in said.split(b"\0") if a for rel in ask.get(os.fsdecode(a), [])}
+    f = said.split(b"\0")  # source, line, pattern, path for each path a rule matched
+    out = set()
+    for source, pattern, path in zip(f[0::4], f[2::4], f[3::4]):
+        if pattern.startswith(b"!"):
+            continue  # a rule that un-ignores the path
+        src = os.fsdecode(source)
+        if shared and (os.path.isabs(src) or ".git" in src.split("/") or src.rsplit("/", 1)[-1] != ".gitignore"):
+            continue  # a rule on this machine only
+        out.update(ask.get(os.fsdecode(path), []))
+    return out
 
 
 def _ignored(root, rel):
@@ -1380,6 +1425,13 @@ def plan_notes(data, root, repo=None, links=True):
             if seam["risk"] in risks:
                 for c in seam["copies"]:
                     blocks.setdefault(_nearest(c["path"], homes, name), []).append((c["path"], seam))
+        if name in blocks and name not in homes and _ignored(root, name):
+            # The top folder's file is the fallback home, so a block can land in an ignored one.
+            warnings.append(
+                f"{name} is ignored by git, so its seams block stays on this machine. Un-ignore it in .gitignore "
+                "to share the block, or ask for per-seam notes" if _ignored_among(root, [name], shared=True) else
+                f"{name} is ignored by a rule on this machine only (.git/info/exclude or a global excludes file), "
+                "so a commit leaves its seams block out and CI calls it missing. Remove that rule")
         for f in sorted(existing | set(blocks)):
             block = _block(blocks[f], prims) if f in blocks else None
             if f not in blocks and ((Path(root) / f).is_symlink() or BLOCK_START not in repo.text(f)):
@@ -1487,7 +1539,8 @@ MCP_TOOLS = [
      "description": "One seam's full entry by id.",
      "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}},
     {"name": "seams_check",
-     "description": "Whether seams.json still matches the repo: every listed copy, symbol and tie exists.",
+     "description": "Whether seams.json still matches the repo: every listed copy, symbol, tie and primitive exists, "
+                    "and the settings and notes are current.",
      "inputSchema": {"type": "object", "properties": {}}},
 ]
 for _t in MCP_TOOLS:
@@ -1544,7 +1597,7 @@ def all_errors(data, root, notes=True, links=True):
     if errors or not notes or not data.get("notes"):
         return errors
     want, bad, _ = plan_notes(data, root, repo, links=links)
-    local = _ignored_among(root, [*want, *bad])  # CI never sees these
+    local = _ignored_among(root, [*want, *bad], shared=True)  # CI never sees these
     stale = sorted(set(want) - local)
     me = _me(root) if stale else ""  # once: finding a copy of the checker can walk the whole repo
     return [e for f, e in bad.items() if f not in local] + [
@@ -1634,6 +1687,12 @@ def mcp_handle(msg, root):
     return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"method not found: {method}"}}
 
 
+def _stdin_text():
+    """A hook's input. Claude Code sends UTF-8, and Windows would read it in its own code page."""
+    raw = getattr(sys.stdin, "buffer", None)
+    return raw.read().decode("utf-8", "replace") if raw is not None else sys.stdin.read()
+
+
 def run_mcp(stdin, stdout, root):
     for line in stdin:
         if not line.strip():
@@ -1697,15 +1756,17 @@ def main(argv=None):
     if args.mcp:
         start = Path(args.root or ".").resolve()
         root = start if (start / REGISTRY).is_file() else (_find_root(start) or start)
+        if hasattr(sys.stdin, "reconfigure"):
+            sys.stdin.reconfigure(encoding="utf-8", errors="replace")
         run_mcp(sys.stdin, sys.stdout, root)
         return 0
     if args.stop_hook:
-        out = run_stop_hook(sys.stdin.read(), args.root)
+        out = run_stop_hook(_stdin_text(), args.root)
         if out:
             print(json.dumps(out))
         return 0
     if args.hook:
-        out = run_hook(sys.stdin.read(), args.root)
+        out = run_hook(_stdin_text(), args.root)
         if out:
             print(json.dumps(out))
         return 0

@@ -159,6 +159,8 @@ def _warn_other_version(root, rel, notes=False):
         found = _checker_version(copy)
         if found != checker.__version__:
             where = "" if rel == DEFAULT_CHECKER else f" --checker {shlex.quote(rel)}"
+            if str(root) not in ("", "."):  # the path is relative to --root
+                where = f" --root {shlex.quote(str(root))}{where}"
             fix = ("Update the seams tool: it is older than the copy."
                    if _version_key(found) > _version_key(checker.__version__) else
                    f"Run `seams init --upgrade{where}` to match them.")

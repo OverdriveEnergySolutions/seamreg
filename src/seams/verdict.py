@@ -167,8 +167,11 @@ def _seam_md(i, s, repo, prims):
             + f". {ONE_LANGUAGE[one]}"]
     if s["id"] in prims:
         p = prims[s["id"]]
+        single = len(p["code"]) == 1 and repo.is_regular(p["code"][0])
         rows.append(f"- Primitive: {p['name']} ({', '.join(f'`{c}`' for c in p['code'])}). The repo names it as the one "
-                    "place meant to hold this. If you choose collapse, use it as the target, or say in the reason why not.")
+                    "place meant to hold this. If you choose collapse, "
+                    + ("use it as the target" if single else "name one file in it as the target")
+                    + ", or say in the reason why not.")
     if s.get("single_source"):
         rows.append("- Recorded as a single source: one module already holds most of this, and these are the copies left outside it.")
     if s.get("intentional_differences"):
@@ -254,10 +257,6 @@ def problem(row):
         return "a collapse needs touches: the files it changes"
     for path in [row["target"], *touches]:
         why = check.path_problem(path) or ("starts or ends with a space" if path != path.strip() else None)
-        try:
-            os.fsencode(path)
-        except UnicodeError:
-            why = why or "holds a character no file name here can hold"
         if why:
             return f"the path '{path}' {why}"
     if row.get("reversible") not in REVERSIBLE:

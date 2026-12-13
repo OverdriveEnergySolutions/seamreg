@@ -404,7 +404,7 @@ def test_a_path_no_file_name_can_hold_skips_one_row_not_the_collect(tmp_path):
     assert cli.main(["verdict", "--root", str(root), "--collect"]) == 0
     doc = json.loads((root / ".seams-scan/verdict/verdicts.json").read_text())
     assert [r["id"] for r in doc["verdicts"]] == ["s2"]
-    assert "holds a character no file name here can hold" in (root / ".seams-scan/verdict/verdict-report.md").read_text()
+    assert "holds a character no file name can hold" in (root / ".seams-scan/verdict/verdict-report.md").read_text()
 
 
 def test_an_html_copy_makes_no_claim_about_imports(tmp_path):

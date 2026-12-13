@@ -309,3 +309,39 @@ def test_an_upgraded_checker_copy_makes_the_hook_check_the_notes(repo):
     git(repo, "commit", "-qm", "notes from an older checker")
     (repo / "scripts/seams_check.py").write_text(Path(check.__file__).read_text() + "\n# upgraded\n")
     assert "the note is out of date" in stop(repo)["reason"]
+
+
+
+# From /code-review max 14.
+
+def test_regenerated_cursor_notes_are_not_the_agents_own_change(repo):
+    data = json.loads((repo / "seams.json").read_text())
+    (repo / "seams.json").write_text(json.dumps({**data, "notes": ["rules", "cursor"]}))
+    assert check.main(["--root", str(repo), "--notes"]) == 0
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "notes")
+    data = json.loads((repo / "seams.json").read_text())
+    data["seams"][0]["must_agree"] = "Another rule."
+    (repo / "seams.json").write_text(json.dumps(data))
+    assert check.main(["--root", str(repo), "--notes"]) == 0
+    assert check.main(["--root", str(repo)]) == 0
+    assert stop(repo) is None
+
+
+def test_a_quiet_stop_does_not_look_for_the_checker(repo, monkeypatch):
+    calls = []
+    monkeypatch.setattr(check, "_me", lambda root: calls.append(1) or "scripts/seams_check.py")
+    assert stop(repo) is None
+    assert calls == []
+
+
+def test_git_output_and_hook_input_are_read_as_utf8(repo, monkeypatch):
+    import io
+    seen = {}
+    real = check.subprocess.run
+    monkeypatch.setattr(check.subprocess, "run", lambda *a, **k: seen.update(k) or real(*a, **k))
+    check._git(repo, "status")
+    assert seen.get("encoding") == "utf-8"
+    payload = json.dumps({"path": "café/a.ts"}, ensure_ascii=False)
+    monkeypatch.setattr(check.sys, "stdin", io.TextIOWrapper(io.BytesIO(payload.encode("utf-8")), encoding="cp1252"))
+    assert check._stdin_text() == payload
