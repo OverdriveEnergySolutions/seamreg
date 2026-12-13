@@ -292,3 +292,20 @@ def test_a_gitignore_change_makes_the_hook_check_the_notes(repo, monkeypatch):
     (repo / ".gitignore").write_text("web/CLAUDE.md\n")
     stop(repo)
     assert calls == [1]
+
+
+# From the third review of #14.
+
+def test_an_upgraded_checker_copy_makes_the_hook_check_the_notes(repo):
+    from pathlib import Path
+    data = json.loads((repo / "seams.json").read_text())
+    (repo / "seams.json").write_text(json.dumps({**data, "notes": "rules"}))
+    assert check.main(["--root", str(repo), "--notes"]) == 0
+    note = repo / ".claude/rules/seams/order-statuses.md"
+    note.write_text(note.read_text().replace(SEAM["must_agree"], "What an older checker wrote."))
+    (repo / "scripts").mkdir()
+    (repo / "scripts/seams_check.py").write_text(Path(check.__file__).read_text())
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "notes from an older checker")
+    (repo / "scripts/seams_check.py").write_text(Path(check.__file__).read_text() + "\n# upgraded\n")
+    assert "the note is out of date" in stop(repo)["reason"]

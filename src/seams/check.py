@@ -1006,9 +1006,10 @@ def run_stop_hook(stdin, root=None):
         data = load(root / REGISTRY)
         bad = validate_errors(data)
         if bad:  # an edit broke the registry: say so once, since every later lookup is now silent
+            me = _me(root)
             return {"decision": "block", "reason": "Before you finish: seams.json no longer passes its own check, so "
-                    f"the hooks and notes cannot read it. Fix these, run `python3 {_me(root)} --notes`, then "
-                    f"`python3 {_me(root)}` until it says ok:\n" + "\n".join(f"- {e}" for e in bad[:10])
+                    f"the hooks and notes cannot read it. Fix these, run `python3 {me} --notes`, then "
+                    f"`python3 {me}` until it says ok:\n" + "\n".join(f"- {e}" for e in bad[:10])
                     + f"\nA seam's kind is one of: {', '.join(KINDS)}."}
         base, base_ref = _branch_base(root) or ("HEAD", "<base branch>")
         every = _worktree_changes(root, base)
@@ -1022,7 +1023,7 @@ def run_stop_hook(stdin, root=None):
         return None
     me = _me(root)
     try:  # on its own, so a problem here never hides the copies left behind
-        errors = all_errors(data, root, notes=any(_feeds_notes(c) for c in touched)) if touched else []
+        errors = all_errors(data, root, notes=any(_feeds_notes(c, root) for c in touched)) if touched else []
     except Exception as e:
         errors = [f"the check itself stopped: {type(e).__name__}: {e}"]
     own = [c for c in changed if c not in (REGISTRY, PRIMITIVES) and not c.startswith(NOTES_DIR + "/")]
@@ -1077,11 +1078,22 @@ def _me(root):
         return "scripts/seams_check.py"
 
 
-def _feeds_notes(path):
+def _feeds_notes(path, root=None):
     """True for a file whose change can leave a note out of date."""
     # .gitignore decides which CLAUDE.md files can hold a block, since an ignored one never reaches CI.
     return (path in (REGISTRY, PRIMITIVES) or path.rsplit("/", 1)[-1] in ("CLAUDE.md", "AGENTS.md", ".gitignore")
-            or any(_owned_note_file(m, path) for m in NOTE_FILES))
+            or any(_owned_note_file(m, path) for m in NOTE_FILES) or (root is not None and _is_checker(root, path)))
+
+
+def _is_checker(root, path):
+    """True for a copy of this checker: its version decides what each note says, as `seams init --upgrade` shows."""
+    if not path.endswith(".py"):
+        return False
+    try:
+        with open(os.path.join(root, path), "rb") as fh:
+            return CHECKER_HEAD in fh.read(300).decode("utf-8", "replace")
+    except OSError:
+        return False
 
 
 RECORD_REMINDER = (
@@ -1533,9 +1545,11 @@ def all_errors(data, root, notes=True, links=True):
         return errors
     want, bad, _ = plan_notes(data, root, repo, links=links)
     local = _ignored_among(root, [*want, *bad])  # CI never sees these
+    stale = sorted(set(want) - local)
+    me = _me(root) if stale else ""  # once: finding a copy of the checker can walk the whole repo
     return [e for f, e in bad.items() if f not in local] + [
         f"{rel}: the note is {'missing' if not (Path(root) / rel).exists() else 'out of date'}. "
-        f"Run python3 {_me(root)} --notes" for rel in sorted(set(want) - local)]
+        f"Run python3 {me} --notes" for rel in stale]
 
 
 def mcp_call(root, name, arguments):

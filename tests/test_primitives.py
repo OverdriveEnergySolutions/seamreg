@@ -484,3 +484,15 @@ def test_init_names_a_checker_path_it_cannot_read_as_a_checker(tmp_path, capsys)
     (tmp_path / "tools/dir.py").mkdir()
     assert cli.main(["init", "--root", str(tmp_path), "--checker", "tools/dir.py"]) == 2
     assert "is a folder, not a file" in capsys.readouterr().err
+
+
+
+def test_the_checker_is_looked_for_once_however_many_notes_are_stale(tmp_path, monkeypatch):
+    root = repo(tmp_path, seams=[seam(f"s{i}") for i in range(4)])
+    set_notes(root, "rules")
+    calls = []
+    real = check.find_copy
+    monkeypatch.setattr(check, "find_copy", lambda r: calls.append(1) or real(r))
+    monkeypatch.setattr(check, "__file__", "/usr/lib/python3/site-packages/seams/check.py")
+    errors = check.all_errors(check.load(root / "seams.json"), root)
+    assert sum("the note is missing" in e for e in errors) == 4 and calls == [1]
