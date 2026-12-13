@@ -15,6 +15,7 @@ import collections
 import itertools
 import subprocess
 
+from seams import check
 from seams.scan.inventory import Lead, is_test
 
 MAX_FILES = 30      # a commit that touches more files than this is a bulk change
@@ -27,7 +28,7 @@ def history(root):
     """The file sets of the repo's recent non-merge commits, newest first. Rename detection
     is off: it made git log 100 times slower, and a renamed file only loses its older pairs."""
     try:
-        run = subprocess.run(["git", "-C", str(root), "log", "--no-merges", "--name-only", "--format=tformat:@@", "--no-renames",
+        run = subprocess.run([*check.GIT, "-C", str(root), "log", "--no-merges", "--name-only", "--format=tformat:@@", "--no-renames",
                               f"--max-count={MAX_COMMITS}"], capture_output=True, timeout=120)
     except (OSError, subprocess.TimeoutExpired):
         return []

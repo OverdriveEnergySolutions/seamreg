@@ -32,7 +32,7 @@ The registry does not force a refactor. It records coupling and catches drift. S
 
 ## Use the registry in a change
 
-Use `python3 scripts/seams_check.py` (the copy `seams init` put in the repo) or the `seams check` command. Both read only `seams.json` and the file names, so they are fast.
+Use `python3 scripts/seams_check.py` (the copy `seams init` put in the repo) or the `seams check` command. Both read only `seams.json`, `seams.primitives.json` and the file names, so they are fast.
 
 1. **Before you plan.** If you do not know the files yet, run `--about "<topic>"`. Once you know the files you expect to touch, run `--changed <files>`. Put every copy it names into the plan, or say in the plan why that copy must differ. A seam with known drift says so: decide which side is right before you edit either.
 2. **Before you finish.** Run `--staged`, or `--diff <base branch>` on a branch. If it names a copy you left alone, update that copy or say why it must differ.
@@ -41,9 +41,20 @@ Use `python3 scripts/seams_check.py` (the copy `seams init` put in the repo) or 
    If no seam listed those copies, the registry missed them. Run `seams report-miss --changed <file> --missed <file> --rule "<what had to agree>"`, and give the shape in general words with `--summary`. Tell the user what it printed: shared with the seamreg project, it helps the tool learn that shape. For a private repo the shared text holds only the shape, never a path, a commit or code.
 4. **Before you open a pull request,** run `seams scan --since <base branch> --new`. It uses no agents. Any lead it lists may be a seam this branch created. Check each one, and add the real ones to `seams.json` in the same pull request.
 
-After you edit `seams.json`, run the plain check, and `seams notes` if the registry has a `"notes"` setting. The check fails in CI when the notes fall behind.
+After you edit `seams.json` or `seams.primitives.json`, run the plain check, and `seams notes` if the registry has a `"notes"` setting. The check fails in CI when the notes fall behind.
 
 The CI step for pull requests only warns at first. It posts one comment on the pull request, and edits it on each push. Add `--fail-untied` when most seams have a full tie. Until then it fails most pull requests that touch a seam.
+
+## Primitives
+
+A **primitive** is a module, component or data definition that other code imports. A repo can map its primitives in `seams.primitives.json`, beside `seams.json`. Each one has an `id`, a `name`, a `summary`, its `code` (files, folders or globs), and can give `use` (how to use it), `docs`, and the `seams` whose knowledge it holds.
+
+- **Before you build,** read `seams.primitives.json` if it exists. Extend a primitive instead of writing another copy of what it holds.
+- **When an answer names a primitive for a seam,** use it. The copies listed may not be all of them, so still search for others.
+- **When you add a primitive,** add it to `seams.primitives.json` in the same change. The plain check fails when a primitive names a path that matches nothing or a seam that does not exist. Run `seams notes` after you change it if the registry has a `"notes"` setting: the notes name the primitive. If the command warns that the repo's checker copy is another version, do what the warning says first, or CI can call the new notes out of date.
+- **List the primitive's own file as a copy** in each seam it holds. An edit to that file then names the other copies.
+
+`seams verdict` says for each seam whether its copies must stay apart (guard) or could live in one place (collapse). A collapse names its target: the file that would hold the knowledge.
 
 ## Rules for entries
 

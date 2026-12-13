@@ -5,6 +5,7 @@ import io
 import json
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -182,5 +183,165 @@ def test_stop_names_stale_notes(repo):
     data["notes"] = ["rules"]
     (repo / "seams.json").write_text(json.dumps(data))
     (repo / "api/status.py").write_text("y\n")
-    out = stop(repo)
-    assert "--notes" in out["reason"]
+    assert "the note is missing" in stop(repo)["reason"]
+    assert check.main(["--root", str(repo), "--notes"]) == 0
+    assert "the note is" not in stop(repo)["reason"]
+    data["seams"][0]["must_agree"] = "Another rule."
+    (repo / "seams.json").write_text(json.dumps(data))
+    assert "the note is out of date" in stop(repo)["reason"]
+
+
+# --- the primitive line -------------------------------------------------------------
+
+def write_map(repo, **over):
+    p = {"id": "status", "name": "StatusList", "summary": "The statuses.", "code": ["api/status.py"], "seams": [SEAM["id"]]}
+    (repo / "seams.primitives.json").write_text(json.dumps({"primitives_version": 1, "primitives": [{**p, **over}]}))
+
+
+def test_stop_names_a_map_the_check_rejects(repo):
+    write_map(repo, code=["api/gone.py"])
+    (repo / "api/status.py").write_text("y\n")
+    assert "code 'api/gone.py' does not exist" in stop(repo)["reason"]
+
+
+def test_an_edit_to_the_map_alone_blocks_only_when_it_broke_the_check(repo):
+    write_map(repo)
+    assert stop(repo) is None
+    write_map(repo, seams=["nope"])
+    reason = stop(repo)["reason"]
+    assert "seam 'nope' is not in seams.json" in reason and "record what this change taught you" not in reason
+
+
+def test_a_problem_in_the_check_never_hides_a_copy_left_behind(repo, monkeypatch):
+    (repo / "api/status.py").write_text("y\n")
+    write_map(repo, code=["n" * 300])
+    reason = stop(repo)["reason"]
+    assert "not changed: web/status.ts" in reason and "does not exist" in reason
+    monkeypatch.setattr(check, "all_errors", lambda *a, **k: 1 / 0)
+    reason = stop(repo)["reason"]
+    assert "not changed: web/status.ts" in reason and "ZeroDivisionError" in reason
+
+
+def test_a_map_that_is_itself_a_copy_is_named_when_it_changes_alone(repo):
+    data = json.loads((repo / "seams.json").read_text())
+    data["seams"][0]["copies"] = [{"path": "seams.primitives.json"}, {"path": "README.md"}]
+    (repo / "seams.json").write_text(json.dumps(data))
+    write_map(repo, seams=[])
+    assert "not changed: README.md" in stop(repo)["reason"]
+
+
+def test_stop_plans_the_notes_only_when_a_change_can_make_one_stale(repo, monkeypatch):
+    data = json.loads((repo / "seams.json").read_text())
+    (repo / "seams.json").write_text(json.dumps({**data, "notes": "rules"}))
+    assert check.main(["--root", str(repo), "--notes"]) == 0
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "notes")
+    calls = []
+    real = check.plan_notes
+    monkeypatch.setattr(check, "plan_notes", lambda *a, **k: calls.append(1) or real(*a, **k))
+    (repo / "README.md").write_text("y\n")
+    stop(repo)
+    assert calls == []
+    (repo / ".claude/rules/seams/order-statuses.md").unlink()
+    assert "the note is missing" in stop(repo)["reason"] and calls == [1]
+
+
+def test_the_stop_hook_names_the_copy_of_the_checker_that_runs(repo):
+    (repo / "tools").mkdir()
+    (repo / "tools/check_seams.py").write_text(open(check.__file__).read())
+    git(repo, "add", "-A")
+    (repo / "api/status.py").write_text("y\n")
+    out = subprocess.run([sys.executable, str(repo / "tools/check_seams.py"), "--stop-hook"], text=True,
+                         input=json.dumps({"cwd": str(repo)}), capture_output=True).stdout
+    assert "python3 tools/check_seams.py --notes" in out and "scripts/seams_check.py" not in out
+
+
+def test_bash_and_stop_hooks_name_the_primitive(repo):
+    (repo / "seams.primitives.json").write_text(json.dumps({"primitives_version": 1, "primitives": [
+        {"id": "status", "name": "StatusList", "summary": "The statuses.", "code": ["api/status.py"],
+         "seams": [SEAM["id"]]}]}))
+    assert "primitive: StatusList (api/status.py)" in \
+        bash(repo, "cat web/status.ts")["hookSpecificOutput"]["additionalContext"]
+    (repo / "api/status.py").write_text("changed\n")
+    assert "primitive: StatusList" in stop(repo)["reason"]
+
+
+# From the second review of #14.
+
+def test_stop_names_a_block_edited_by_hand(repo):
+    data = json.loads((repo / "seams.json").read_text())
+    (repo / "seams.json").write_text(json.dumps({**data, "notes": "claude-md"}))
+    assert check.main(["--root", str(repo), "--notes"]) == 0
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "notes")
+    block = next(p for p in repo.rglob("CLAUDE.md") if check.BLOCK_START in p.read_text())
+    block.write_text(block.read_text().replace(SEAM["must_agree"], "Edited by hand."))
+    assert check.main(["--root", str(repo)]) == 1  # what CI says
+    assert "the note is out of date" in stop(repo)["reason"]
+
+
+def test_a_gitignore_change_makes_the_hook_check_the_notes(repo, monkeypatch):
+    data = json.loads((repo / "seams.json").read_text())
+    (repo / "seams.json").write_text(json.dumps({**data, "notes": "claude-md"}))
+    assert check.main(["--root", str(repo), "--notes"]) == 0
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "notes")
+    calls = []
+    real = check.plan_notes
+    monkeypatch.setattr(check, "plan_notes", lambda *a, **k: calls.append(1) or real(*a, **k))
+    (repo / ".gitignore").write_text("web/CLAUDE.md\n")
+    stop(repo)
+    assert calls == [1]
+
+
+# From the third review of #14.
+
+def test_an_upgraded_checker_copy_makes_the_hook_check_the_notes(repo):
+    from pathlib import Path
+    data = json.loads((repo / "seams.json").read_text())
+    (repo / "seams.json").write_text(json.dumps({**data, "notes": "rules"}))
+    assert check.main(["--root", str(repo), "--notes"]) == 0
+    note = repo / ".claude/rules/seams/order-statuses.md"
+    note.write_text(note.read_text().replace(SEAM["must_agree"], "What an older checker wrote."))
+    (repo / "scripts").mkdir()
+    (repo / "scripts/seams_check.py").write_text(Path(check.__file__).read_text())
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "notes from an older checker")
+    (repo / "scripts/seams_check.py").write_text(Path(check.__file__).read_text() + "\n# upgraded\n")
+    assert "the note is out of date" in stop(repo)["reason"]
+
+
+
+# From /code-review max 14.
+
+def test_regenerated_cursor_notes_are_not_the_agents_own_change(repo):
+    data = json.loads((repo / "seams.json").read_text())
+    (repo / "seams.json").write_text(json.dumps({**data, "notes": ["rules", "cursor"]}))
+    assert check.main(["--root", str(repo), "--notes"]) == 0
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "notes")
+    data = json.loads((repo / "seams.json").read_text())
+    data["seams"][0]["must_agree"] = "Another rule."
+    (repo / "seams.json").write_text(json.dumps(data))
+    assert check.main(["--root", str(repo), "--notes"]) == 0
+    assert check.main(["--root", str(repo)]) == 0
+    assert stop(repo) is None
+
+
+def test_a_quiet_stop_does_not_look_for_the_checker(repo, monkeypatch):
+    calls = []
+    monkeypatch.setattr(check, "_me", lambda root: calls.append(1) or "scripts/seams_check.py")
+    assert stop(repo) is None
+    assert calls == []
+
+
+def test_git_output_and_hook_input_are_read_as_utf8(repo, monkeypatch):
+    import io
+    seen = {}
+    real = check.subprocess.run
+    monkeypatch.setattr(check.subprocess, "run", lambda *a, **k: seen.update(k) or real(*a, **k))
+    check._git(repo, "status")
+    assert seen.get("encoding") == "utf-8"
+    payload = json.dumps({"path": "café/a.ts"}, ensure_ascii=False)
+    monkeypatch.setattr(check.sys, "stdin", io.TextIOWrapper(io.BytesIO(payload.encode("utf-8")), encoding="cp1252"))
+    assert check._stdin_text() == payload

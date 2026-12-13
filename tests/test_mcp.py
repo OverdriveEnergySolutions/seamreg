@@ -153,3 +153,14 @@ def test_the_cli_runs_the_server(repo, monkeypatch, capsys):
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(INIT) + "\n"))
     assert cli.main(["mcp", "--root", str(repo)]) == 0
     assert json.loads(capsys.readouterr().out)["result"]["serverInfo"]["name"] == "seams"
+
+
+
+def test_mcp_reads_utf8_whatever_the_code_page(repo):
+    # From /code-review max 14. PYTHONIOENCODING stands in for a Windows code page.
+    import os
+    lines = json.dumps(call(1, "seams_about", text="café"), ensure_ascii=False) + "\n"
+    p = subprocess.run([sys.executable, str(CHECKER), "--mcp"], input=lines.encode("utf-8"), capture_output=True,
+                       cwd=repo, timeout=60, env={**os.environ, "PYTHONIOENCODING": "cp1252"})
+    assert p.returncode == 0, p.stderr
+    assert "caf\\u00e9" in p.stdout.decode("ascii") and "\\u00c3" not in p.stdout.decode("ascii")
