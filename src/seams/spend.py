@@ -277,14 +277,13 @@ def start(out, settings, estimate, per_packet, abandon=False):
     if _open_of(head):
         raise OpenRun(state(out))
     last = _last(head)
-    working = sorted((_dir(out) / last["id"]).glob("start-*.json")) if last and last.get("status") == "stopped" else []
+    working = _unended(out, last)
     if working and not abandon:
-        raise StillWorking(f"{len(working)} agent(s) of stopped run {last['id']} are still working. Wait for them "
-                           "to end, then start again. If they can never end (the session that ran them has "
-                           "closed), start with --abandon.")
+        raise StillWorking(f"{len(working)} agent start(s) of stopped run {last['id']} have no recorded end. "
+                           "Usually those agents still work: wait for them to end, then start again. Start with "
+                           "--abandon if no agent of that run still works: the session that ran them has closed, "
+                           "an agent was refused or killed, or one started as the run was stopped.")
     if working:
-        if _hook_folder(out, last) is None:
-            raise ValueError(f"the folder of run {last['id']} is a link: seamreg will not change it.")
         for path in working:
             with contextlib.suppress(FileNotFoundError):
                 path.unlink()
@@ -306,6 +305,29 @@ def start(out, settings, estimate, per_packet, abandon=False):
             marker.unlink()
         raise
     return run
+
+
+def _unended(out, run):
+    """The start files of a stopped run that no recorded end accounts for. Only a run that this user's marker
+    names counts: a record that a repo carries does not hold up a new run. An end recorded while the run record
+    was busy kept its start, so it accounts for one start of its step."""
+    if not (run and run.get("status") == "stopped" and _trusted(out, run, open_only=False)):
+        return []
+    folder = _hook_folder(out, run)
+    if folder is None:
+        return []
+    kept = {}
+    for a in _files(out, run, "agent"):
+        if a.get("released") is False:
+            kept[a.get("step")] = kept.get(a.get("step"), 0) + 1
+    unended = []
+    for path in sorted(folder.glob("start-*.json")):
+        step = (_read(path) or {}).get("step")
+        if kept.get(step):
+            kept[step] -= 1
+        else:
+            unended.append(path)
+    return unended
 
 
 def _update_open(out, **fields):

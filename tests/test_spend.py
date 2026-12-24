@@ -531,6 +531,58 @@ def test_a_new_run_waits_for_the_agents_of_a_stopped_run(tmp_path):
     assert start(out)["status"] == "open"
 
 
+def test_a_recorded_end_that_kept_its_start_does_not_hold_up_a_new_run(tmp_path, monkeypatch):
+    """The agent ended and its cost is recorded, but the run record was busy, so its start stayed."""
+    root, out = subrepo(tmp_path, "r")
+    a = start(out)
+    spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer"))
+
+    def busy(folder):
+        raise TimeoutError
+    with monkeypatch.context() as m:
+        m.setattr(spend, "_locked", busy)
+        _stop_with(tmp_path, root, "x", 1000)
+    assert _ids(out, a) == (["x"], 1)
+    spend.finish(out, "stopped")
+    assert start(out)["status"] == "open"
+
+
+def test_a_start_with_no_recorded_end_names_the_ways_out(tmp_path):
+    root, out = subrepo(tmp_path, "r")
+    start(out)
+    spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer"))  # no end event ever comes
+    spend.finish(out, "stopped")
+    with pytest.raises(spend.StillWorking) as e:
+        start(out)
+    for words in ("1 agent start(s)", "no recorded end", "--abandon", "refused or killed"):
+        assert words in str(e.value)
+
+
+def test_a_stopped_run_in_a_committed_record_does_not_hold_up_a_new_run(tmp_path, monkeypatch):
+    """The marker outside the repo says which runs are this user's. A record a repo carries changes nothing."""
+    root, out = subrepo(tmp_path, "r")
+    start(out)
+    spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer"))
+    spend.finish(out, "stopped")
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "another-user"))
+    assert start(out)["status"] == "open"
+
+
+def test_an_abandoned_agent_counts_in_the_new_run_only_after_its_first_agent_in_the_same_session(tmp_path):
+    """What docs/presets.md says about an abandoned agent that does end."""
+    root, out = subrepo(tmp_path, "r")
+    a = start(out)
+    for _ in range(2):
+        spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer"))
+    spend.finish(out, "stopped")
+    b = start(out, abandon=True)
+    _stop_with(tmp_path, root, "early", 1000)  # the new run has no agent yet, so no session
+    assert _ids(out, a) == ([], 0) and _ids(out, b) == ([], 0)
+    spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer"))
+    _stop_with(tmp_path, root, "later", 1000)
+    assert _ids(out, a) == ([], 0) and _ids(out, b) == (["later"], 0)
+
+
 def test_abandon_opens_a_new_run_and_says_so_in_the_old_one(tmp_path):
     root, out = subrepo(tmp_path, "r")
     a = start(out)
