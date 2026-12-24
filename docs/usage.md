@@ -55,7 +55,7 @@ The full format is [`schema/seams.schema.json`](../schema/seams.schema.json).
 - a listed `symbol` or tie `test` name no longer appears in its file,
 - `seams.primitives.json` or `seams.settings.json` exists and does not match its schema,
 - a primitive names a path that matches nothing, or a seam that does not exist or already has a primitive,
-- the notes are missing or out of date, except a per-seam note that git ignores.
+- the notes are missing or out of date, except per-seam notes in a folder that git ignores.
 
 A pass proves that every listed copy still exists. **It cannot find a copy that nobody listed.** A passing check never means the registry is complete.
 
@@ -111,7 +111,7 @@ Notes make the same step automatic. Set `"notes"` in `seams.json` and run `seams
 | `"rules"` | `.claude/rules/seams/<id>.md`, one per seam | Claude Code, the moment an agent reads one of the seam's copies |
 | `"cursor"` | `.cursor/rules/seams/<id>.mdc`, one per seam | Cursor, when one of the copies is in context |
 | `"copilot"` | `.github/instructions/seams-<id>.instructions.md`, one per seam | GitHub Copilot, for work on one of the copies |
-| `"claude-md"`, `"agents-md"` | A block in the nearest `CLAUDE.md` or `AGENTS.md`, one line per seam, high and medium risk only | Claude Code; Codex, Cursor, Copilot and other agents that read `AGENTS.md` |
+| `"claude-md"`, `"agents-md"` | A block in the nearest `CLAUDE.md` or `AGENTS.md` that git does not ignore (the top one when there is none), one line per seam, high and medium risk only | Claude Code; Codex, Cursor, Copilot and other agents that read `AGENTS.md` |
 | `"claude-md-high"`, `"agents-md-high"` | The same block, high risk only | The same |
 
 For a repo that more than one kind of agent works in, give a list: `"notes": ["rules", "cursor", "copilot"]`.

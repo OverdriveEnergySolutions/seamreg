@@ -314,7 +314,7 @@ def test_a_claude_md_git_ignores_gets_no_block_and_no_complaint(tmp_path):
     assert check.main(["--root", str(root)]) == 0
 
 
-def test_notes_only_this_machine_has_are_not_a_ci_failure(tmp_path, capsys):
+def test_ignored_notes_are_checked_as_on_main(tmp_path, capsys):
     root = git_repo(repo(tmp_path))
     (root / ".gitignore").write_text(".claude\n")
     set_notes(root, "rules")
@@ -322,13 +322,15 @@ def test_notes_only_this_machine_has_are_not_a_ci_failure(tmp_path, capsys):
     set_notes(root, "cursor")  # a pull changed the mode, and the old notes are still on disk
     (root / ".cursor/rules/seams").mkdir(parents=True)
     found = check.all_errors(check.load(root / "seams.json"), root)
-    assert [e.split(":")[0] for e in found] == [".cursor/rules/seams/statuses.mdc"]
+    # The old notes count until --notes removes them: only a mode still in use is left out, as on main.
+    assert [e.split(":")[0] for e in found] == [".claude/rules/seams/statuses.md", ".cursor/rules/seams/statuses.mdc"]
     (root / "elsewhere").mkdir()
     shutil.rmtree(root / ".claude")
     (root / ".claude").symlink_to("elsewhere")
     set_notes(root, "rules")
     shutil.rmtree(root / ".cursor")
-    assert check.all_errors(check.load(root / "seams.json"), root) == []
+    found = check.all_errors(check.load(root / "seams.json"), root)
+    assert len(found) == 1 and "goes through a link at '.claude'" in found[0]  # the writer's own errors stay
 
 
 def test_text_utf8_cannot_hold_never_empties_a_file(tmp_path, capsys):
@@ -569,6 +571,25 @@ def test_an_ignored_block_is_still_checked(tmp_path, capsys, rules):
     (root / "CLAUDE.md").write_text((root / "CLAUDE.md").read_text().replace("reuse it", "use it"))
     assert check.main(["--root", str(root)]) == 1
     assert "CLAUDE.md: the note is out of date" in capsys.readouterr().out
+
+
+def test_only_an_ignored_folder_leaves_per_seam_notes_out(tmp_path, capsys):
+    if not shutil.which("git"):
+        pytest.skip("needs git")
+    root = repo(tmp_path, [prim()])
+    set_notes(root, "rules")
+    _git(root, "init", "-q")
+    exclude = root / ".git/info/exclude"
+    exclude.write_text("statuses*\n")  # one note, not the folder: a clone still calls it missing
+    assert check.main(["--root", str(root)]) == 1
+    assert "statuses.md: the note is missing" in capsys.readouterr().out
+    exclude.write_text(".claude/\n")
+    assert check.main(["--root", str(root)]) == 0
+    note = root / ".claude/rules/seams/statuses.md"
+    note.parent.mkdir(parents=True)
+    note.write_text("Written by hand.\n")  # the writer cannot use this path, ignored or not
+    assert check.main(["--root", str(root)]) == 1
+    assert "was not written by seams" in capsys.readouterr().out
 
 
 def test_a_junction_is_walked_as_a_link(tmp_path, monkeypatch):

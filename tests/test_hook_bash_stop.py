@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -326,6 +327,18 @@ def test_a_hand_written_instructions_file_still_counts_as_a_copy(repo):
     git(repo, "commit", "-qm", "guide")
     (repo / rel).write_text("Changed by hand.\n")
     assert rel in stop(repo)["reason"]
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_a_changed_link_to_a_pipe_is_never_opened(repo, tmp_path_factory):
+    pipe = tmp_path_factory.mktemp("outside") / "pipe"
+    os.mkfifo(pipe)
+    (repo / "ctl").symlink_to(pipe)
+    (repo / "api/status.py").write_text("y\n")
+    # In a process of its own, so that a hang fails the test and does not stop the run.
+    out = subprocess.run([sys.executable, check.__file__, "--stop-hook"], input=json.dumps({"cwd": str(repo)}),
+                         capture_output=True, text=True, timeout=20)
+    assert "not changed: web/status.ts" in json.loads(out.stdout)["reason"]
 
 
 def test_a_quiet_stop_does_not_look_for_the_checker(repo, monkeypatch):

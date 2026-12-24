@@ -167,7 +167,7 @@ SCHEMA = {
                   "copy. cursor: one .cursor/rules/seams/<id>.mdc per seam, attached when a copy is in "
                   "context. copilot: one .github/instructions/seams-<id>.instructions.md per seam, "
                   "applied to its copies. claude-md and agents-md: a block in the nearest CLAUDE.md or "
-                  "AGENTS.md, high and medium risk only. claude-md-high and agents-md-high: the same "
+                  "AGENTS.md that git does not ignore, high and medium risk only. claude-md-high and agents-md-high: the same "
                   "block with high risk only. Leave it out for no notes."},
         "seams": {"type": "array", "items": _SEAM},
     },
@@ -1123,6 +1123,8 @@ def _is_checker(root, path):
     if not _may_be_checker(path):
         return False
     try:
+        if not os.path.isfile(os.path.join(root, path)):
+            return False  # opening a pipe would wait forever
         with open(os.path.join(root, path), "rb") as fh:
             return CHECKER_HEAD in fh.read(300).decode("utf-8", "replace")
     except OSError:
@@ -1526,7 +1528,7 @@ MCP_TOOLS = [
      "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}},
     {"name": "seams_check",
      "description": "Whether seams.json still matches the repo: every listed copy, symbol, tie and primitive exists, "
-                    "and the settings and notes are current. A per-seam note that git ignores is not checked.",
+                    "and the settings and notes are current. Per-seam notes in a folder that git ignores are not checked.",
      "inputSchema": {"type": "object", "properties": {}}},
 ]
 for _t in MCP_TOOLS:
@@ -1577,18 +1579,19 @@ def _branch_base(root):
 def all_errors(data, root, notes=True, links=True):
     """Every problem the plain check fails on: the registry, the settings, the primitives map and the notes.
     The Stop hook and the MCP check use it too. They can still pass what CI rejects: the hook says nothing about
-    a seams.json it cannot read, and a per-seam note that git ignores here is not reported. The hook passes
+    a seams.json it cannot read, and per-seam notes in a folder git ignores here are not checked. The hook passes
     `notes` False when no changed file can have made a note stale: planning the notes reads the whole tree."""
     repo = Repo(root)
     errors = check(data, root, repo) + settings_errors(root) + primitives_errors(root, data, repo, links)
     if errors or not notes or not data.get("notes"):
         return errors
     want, bad, _ = plan_notes(data, root, repo, links=links)
-    # Only the per-seam notes: an ignored CLAUDE.md or AGENTS.md is still checked, since its block has no other home.
-    local = _ignored_among(root, [f for f in (*want, *bad) if any(_owned_note_file(m, f) for m in NOTE_FILES)])
-    stale = sorted(set(want) - local)
+    for mode in NOTE_FILES:  # notes in an ignored folder stay on one machine; CI never sees them
+        if mode in note_modes(data) and _ignored(root, _note_file(mode, "x")):
+            want = {k: v for k, v in want.items() if not _owned_note_file(mode, k)}
+    stale = sorted(want)
     me = _me(root) if stale else ""  # once: finding a copy of the checker can walk the whole repo
-    return [e for f, e in bad.items() if f not in local] + [
+    return list(bad.values()) + [
         f"{rel}: the note is {'missing' if not (Path(root) / rel).exists() else 'out of date'}. "
         f"Run python3 {me} --notes" for rel in stale]
 
