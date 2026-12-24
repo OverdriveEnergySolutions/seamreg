@@ -1528,7 +1528,8 @@ MCP_TOOLS = [
      "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}},
     {"name": "seams_check",
      "description": "Whether seams.json still matches the repo: every listed copy, symbol, tie and primitive exists, "
-                    "and the settings and notes are current. Per-seam notes in a folder that git ignores are not checked.",
+                    "and the settings and notes are current. When git ignores the folder of a per-seam "
+                    "mode in use, its missing or out-of-date notes pass.",
      "inputSchema": {"type": "object", "properties": {}}},
 ]
 for _t in MCP_TOOLS:
@@ -1579,7 +1580,7 @@ def _branch_base(root):
 def all_errors(data, root, notes=True, links=True):
     """Every problem the plain check fails on: the registry, the settings, the primitives map and the notes.
     The Stop hook and the MCP check use it too. They can still pass what CI rejects: the hook says nothing about
-    a seams.json it cannot read, and per-seam notes in a folder git ignores here are not checked. The hook passes
+    a seams.json it cannot read, and missing or stale notes pass when git ignores the folder of their mode here. The hook passes
     `notes` False when no changed file can have made a note stale: planning the notes reads the whole tree."""
     repo = Repo(root)
     errors = check(data, root, repo) + settings_errors(root) + primitives_errors(root, data, repo, links)
