@@ -542,25 +542,16 @@ def test_a_block_whose_home_git_ignores_is_named_in_a_warning(tmp_path, capsys):
     assert "CLAUDE.md is ignored by git, so its seams block stays on this machine" in capsys.readouterr().err
 
 
-def test_a_rule_on_this_machine_only_does_not_hide_a_stale_note(tmp_path, capsys):
+def test_a_wider_rule_on_this_machine_does_not_fail_an_ignored_note(tmp_path, capsys):
     if not shutil.which("git"):
         pytest.skip("needs git")
     root = repo(tmp_path, [prim()])
-    set_notes(root, "claude-md")
+    set_notes(root, "rules")
     _git(root, "init", "-q")
+    (root / ".gitignore").write_text(".claude/rules/\n")  # CI leaves the notes out
     with open(root / ".git/info/exclude", "a") as fh:
-        fh.write("CLAUDE.md\n")
-    assert check.main(["--root", str(root)]) == 1  # CI has no such rule, so it calls the block missing
-    assert "the note is missing" in capsys.readouterr().out
-    capsys.readouterr()
-    assert check.main(["--root", str(root), "--notes"]) == 0
-    assert "ignored by a rule on this machine only" in capsys.readouterr().err
-    (root / ".gitignore").write_text("CLAUDE.md\n")  # the repo's own rule: CI leaves it out too
-    (root / "CLAUDE.md").unlink()
-    assert check.main(["--root", str(root)]) == 0
-    assert check._ignored_among(root, ["CLAUDE.md"], shared=True) == {"CLAUDE.md"}
-    (root / ".gitignore").write_text("other\n!CLAUDE.md\n")  # un-ignored by the repo
-    assert check._ignored_among(root, ["CLAUDE.md"]) == set()
+        fh.write(".claude/\n")  # and git names only this rule here
+    assert check.main(["--root", str(root)]) == 0, capsys.readouterr().out
 
 
 def test_a_junction_is_walked_as_a_link(tmp_path, monkeypatch):

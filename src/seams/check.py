@@ -1047,8 +1047,7 @@ def run_stop_hook(stdin, root=None):
         errors = all_errors(data, root, notes=any(_feeds_notes(c, root) for c in touched)) if touched else []
     except Exception as e:
         errors = [f"the check itself stopped: {type(e).__name__}: {e}"]
-    own = [c for c in changed if c not in (REGISTRY, PRIMITIVES) and not c.startswith(NOTES_DIR + "/")
-           and not any(_owned_note_file(m, c) for m in NOTE_FILES)]
+    own = [c for c in changed if c not in (REGISTRY, PRIMITIVES) and not c.startswith(NOTES_DIR + "/")]
     quiet = not own and not (partial and PRIMITIVES in changed)
     if quiet and not errors:
         return None
@@ -1304,10 +1303,8 @@ def _eol(old_raw):
     return "\r\n" if old_raw and b"\r\n" in old_raw else "\n"
 
 
-def _ignored_among(root, rels, shared=False):
-    """The paths among `rels` that git ignores, so a commit leaves them out. With `shared`, only those that a
-    .gitignore in the repo ignores: a clone, such as CI's, has those rules, and none from .git/info/exclude
-    or the global excludes file."""
+def _ignored_among(root, rels):
+    """The paths among `rels` that git ignores, so only this machine has them."""
     ask = {}
     for rel in rels:
         # git refuses a question about a path behind a link, so ask about the link.
@@ -1320,7 +1317,7 @@ def _ignored_among(root, rels, shared=False):
     def check_ignore(paths):
         """git's answer for `paths`, or None when git stopped before it judged them all."""
         try:
-            run = subprocess.run([*GIT, "-C", str(root), "check-ignore", "-v", "-z", "--stdin"],
+            run = subprocess.run([*GIT, "-C", str(root), "check-ignore", "-z", "--stdin"],
                                  input=b"".join(os.fsencode(a) + b"\0" for a in paths), capture_output=True, timeout=60)
         except (OSError, subprocess.TimeoutExpired, UnicodeEncodeError):
             return None
@@ -1329,16 +1326,7 @@ def _ignored_among(root, rels, shared=False):
     said = check_ignore(ask)
     if said is None:  # git stops the whole run at one path it cannot judge, such as one in a submodule
         said = b"".join(check_ignore([a]) or b"" for a in ask)
-    f = said.split(b"\0")  # source, line, pattern, path for each path a rule matched
-    out = set()
-    for source, pattern, path in zip(f[0::4], f[2::4], f[3::4]):
-        if pattern.startswith(b"!"):
-            continue  # a rule that un-ignores the path
-        src = os.fsdecode(source)
-        if shared and (os.path.isabs(src) or ".git" in src.split("/") or src.rsplit("/", 1)[-1] != ".gitignore"):
-            continue  # a rule on this machine only
-        out.update(ask.get(os.fsdecode(path), []))
-    return out
+    return {rel for a in said.split(b"\0") if a for rel in ask.get(os.fsdecode(a), [])}
 
 
 def _ignored(root, rel):
@@ -1428,10 +1416,8 @@ def plan_notes(data, root, repo=None, links=True):
         if name in blocks and name not in homes and _ignored(root, name):
             # The top folder's file is the fallback home, so a block can land in an ignored one.
             warnings.append(
-                f"{name} is ignored by git, so its seams block stays on this machine. Un-ignore it in .gitignore "
-                "to share the block, or ask for per-seam notes" if _ignored_among(root, [name], shared=True) else
-                f"{name} is ignored by a rule on this machine only (.git/info/exclude or a global excludes file), "
-                "so a commit leaves its seams block out and CI calls it missing. Remove that rule")
+                f"{name} is ignored by git, so its seams block stays on this machine. Un-ignore it "
+                "to share the block, or ask for per-seam notes")
         for f in sorted(existing | set(blocks)):
             block = _block(blocks[f], prims) if f in blocks else None
             if f not in blocks and ((Path(root) / f).is_symlink() or BLOCK_START not in repo.text(f)):
@@ -1590,14 +1576,15 @@ def _branch_base(root):
 
 def all_errors(data, root, notes=True, links=True):
     """Every problem the plain check fails on: the registry, the settings, the primitives map and the notes.
-    The Stop hook and the MCP check use it too, so they never pass what CI will reject. The hook passes
+    The Stop hook and the MCP check use it too. They can still pass what CI rejects: the hook says nothing about
+    a seams.json it cannot read, and a note that git ignores on this machine is not reported. The hook passes
     `notes` False when no changed file can have made a note stale: planning the notes reads the whole tree."""
     repo = Repo(root)
     errors = check(data, root, repo) + settings_errors(root) + primitives_errors(root, data, repo, links)
     if errors or not notes or not data.get("notes"):
         return errors
     want, bad, _ = plan_notes(data, root, repo, links=links)
-    local = _ignored_among(root, [*want, *bad], shared=True)  # CI never sees these
+    local = _ignored_among(root, [*want, *bad])  # CI never sees these
     stale = sorted(set(want) - local)
     me = _me(root) if stale else ""  # once: finding a copy of the checker can walk the whole repo
     return [e for f, e in bad.items() if f not in local] + [

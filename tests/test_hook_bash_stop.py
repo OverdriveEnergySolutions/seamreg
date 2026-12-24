@@ -314,18 +314,18 @@ def test_an_upgraded_checker_copy_makes_the_hook_check_the_notes(repo):
 
 # From /code-review max 14.
 
-def test_regenerated_cursor_notes_are_not_the_agents_own_change(repo):
+def test_a_hand_written_instructions_file_still_counts_as_a_copy(repo):
+    # Its name looks like a Copilot note's, but no one generated it.
+    rel = ".github/instructions/seams-guide.instructions.md"
+    (repo / rel).parent.mkdir(parents=True)
+    (repo / rel).write_text("Written by hand.\n")
     data = json.loads((repo / "seams.json").read_text())
-    (repo / "seams.json").write_text(json.dumps({**data, "notes": ["rules", "cursor"]}))
-    assert check.main(["--root", str(repo), "--notes"]) == 0
-    git(repo, "add", "-A")
-    git(repo, "commit", "-qm", "notes")
-    data = json.loads((repo / "seams.json").read_text())
-    data["seams"][0]["must_agree"] = "Another rule."
+    data["seams"][0]["copies"].append({"path": rel})
     (repo / "seams.json").write_text(json.dumps(data))
-    assert check.main(["--root", str(repo), "--notes"]) == 0
-    assert check.main(["--root", str(repo)]) == 0
-    assert stop(repo) is None
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "guide")
+    (repo / rel).write_text("Changed by hand.\n")
+    assert rel in stop(repo)["reason"]
 
 
 def test_a_quiet_stop_does_not_look_for_the_checker(repo, monkeypatch):
