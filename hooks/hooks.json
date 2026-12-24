@@ -1,5 +1,5 @@
 {
-  "description": "seamreg: during a paid run, refuse a seamreg agent of a preset step that does not start at its step's model and effort, and record what each one really costs. Both do nothing outside an open run, and neither covers a verdict rater, which is in no preset.",
+  "description": "seamreg: during a paid run, refuse a seamreg agent of a preset step that does not start at its step's model and effort, tie each allowed agent to its run when it starts, and record what it really costs in that run when it ends. None of them acts outside a run that seams run start opened, and none covers a verdict rater, which is in no preset.",
   "hooks": {
     "PreToolUse": [
       {
@@ -8,6 +8,17 @@
           {
             "type": "command",
             "command": "f=\"${CLAUDE_PLUGIN_ROOT}/src/seams/spend.py\"; [ -f \"$f\" ] && command -v python3 >/dev/null 2>&1 || exit 0; python3 -I \"$f\" pre-tool-use || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/src/seams/spend.py\"; [ -f \"$f\" ] && command -v python3 >/dev/null 2>&1 || exit 0; python3 -I \"$f\" subagent-start || true",
             "timeout": 10
           }
         ]

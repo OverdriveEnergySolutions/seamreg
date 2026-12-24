@@ -61,14 +61,30 @@ def settings(name="standard"):
     return presets.resolve(name)
 
 
-def start(out, estimate=10.0, per_packet=None, name="standard", abandon=False):
+def start(out, estimate=10.0, per_packet=None, name="standard"):
     per = per_packet or {s: 1.0 for s in presets.STEPS}
-    return spend.start(out, settings(name), estimate=estimate, per_packet=per, abandon=abandon)
+    return spend.start(out, settings(name), estimate=estimate, per_packet=per)
 
 
 def stop_payload(tmp_path, agent="seam-lead-checker", fixture="split-message.jsonl", session="sess-A", aid="a1"):
     return {"hook_event_name": "SubagentStop", "session_id": session, "cwd": str(tmp_path), "agent_id": aid,
             "agent_type": agent, "agent_transcript_path": str(FIX / fixture)}
+
+
+def start_payload(tmp_path, agent="seam-lead-checker", session="sess-A", aid="a1"):
+    return {"hook_event_name": "SubagentStart", "session_id": session, "cwd": str(tmp_path), "agent_id": aid,
+            "agent_type": agent}
+
+
+def begin(tmp_path, **kw):
+    """The SubagentStart event of an agent the session just started."""
+    return spend.on_subagent_start(start_payload(tmp_path, **kw))
+
+
+def run_agent(payload):
+    """An agent that starts and then ends: SubagentStart, then the SubagentStop event given."""
+    spend.on_subagent_start({k: payload.get(k) for k in ("session_id", "cwd", "agent_id", "agent_type")})
+    return spend.on_subagent_stop(payload)
 
 
 def pre_payload(tmp_path, agent="seam-lead-checker", session="sess-A", preset="standard", **override):
@@ -98,7 +114,7 @@ def test_start_refuses_while_a_run_is_open_and_shows_its_spend(tmp_path):
     root, out = repo(tmp_path)
     start(out)
     spend.on_pre_tool_use(pre_payload(root))
-    spend.on_subagent_stop(stop_payload(root))
+    run_agent(stop_payload(root))
     with pytest.raises(spend.OpenRun) as e:
         start(out)
     assert e.value.state["recorded"] > 0
@@ -108,7 +124,7 @@ def test_a_finished_agent_adds_its_cost_model_and_effort(tmp_path):
     root, out = repo(tmp_path)
     start(out)
     assert not denied(spend.on_pre_tool_use(pre_payload(root)))
-    spend.on_subagent_stop(stop_payload(root))
+    run_agent(stop_payload(root))
     st = spend.state(out)
     [a] = st["agents"]
     assert a["step"] == "lead_check" and a["efforts"] == ["high"] and a["dollars"] > 0
@@ -119,7 +135,7 @@ def test_an_agent_at_another_effort_is_reported_as_a_difference(tmp_path):
     root, out = repo(tmp_path)
     start(out)
     spend.on_pre_tool_use(pre_payload(root))
-    spend.on_subagent_stop(stop_payload(root, fixture="two-models-at-max.jsonl"))
+    run_agent(stop_payload(root, fixture="two-models-at-max.jsonl"))
     [d] = [d for d in spend.state(out)["differences"] if d["setting"] == "effort"]
     assert d["step"] == "lead_check" and d["expected"] == "high" and d["ran"] == ["max"]
 
@@ -128,7 +144,7 @@ def test_unknown_cost_counts_at_its_steps_per_packet_estimate(tmp_path):
     root, out = repo(tmp_path)
     start(out, per_packet={s: 2.5 for s in presets.STEPS})
     spend.on_pre_tool_use(pre_payload(root))
-    spend.on_subagent_stop(stop_payload(root, fixture="unknown-model.jsonl"))
+    run_agent(stop_payload(root, fixture="unknown-model.jsonl"))
     st = spend.state(out)
     assert st["recorded"] == pytest.approx(2.5) and st["unknown"] == ["a1"]
 
@@ -138,15 +154,15 @@ def test_other_agent_types_and_unbound_sessions_add_nothing(tmp_path):
     start(out)
     assert spend.on_pre_tool_use(pre_payload(root, agent="Explore")) is None
     spend.on_pre_tool_use(pre_payload(root))  # binds the run to sess-A
-    spend.on_subagent_stop(stop_payload(root, agent="general-purpose", aid="x"))
-    spend.on_subagent_stop(stop_payload(root, session="sess-B", aid="y"))
+    run_agent(stop_payload(root, agent="general-purpose", aid="x"))
+    run_agent(stop_payload(root, session="sess-B", aid="y"))
     assert spend.state(out)["agents"] == []
 
 
 def test_with_no_open_run_the_hooks_do_nothing(tmp_path):
     root, out = repo(tmp_path)
     assert spend.on_pre_tool_use(pre_payload(root)) is None
-    assert spend.on_subagent_stop(stop_payload(root)) is None
+    assert run_agent(stop_payload(root)) is None
     assert not (out / "runs").exists()
 
 
@@ -154,11 +170,11 @@ def test_records_written_together_both_survive(tmp_path):
     root, out = repo(tmp_path)
     start(out)
     spend.on_pre_tool_use(pre_payload(root))
-    spend.on_subagent_stop(stop_payload(root, aid="a1"))
+    run_agent(stop_payload(root, aid="a1"))
     spend.on_pre_tool_use(pre_payload(root))
     spend.on_pre_tool_use(pre_payload(root))
-    spend.on_subagent_stop(stop_payload(root, aid="a2"))
-    spend.on_subagent_stop(stop_payload(root, aid="a3"))
+    run_agent(stop_payload(root, aid="a2"))
+    run_agent(stop_payload(root, aid="a3"))
     assert sorted(a["agent_id"] for a in spend.state(out)["agents"]) == ["a1", "a2", "a3"]
 
 
@@ -235,7 +251,7 @@ def test_spend_past_the_estimate_never_refuses_a_start(tmp_path):
     root, out = repo(tmp_path)
     start(out, estimate=0.01)
     spend.on_pre_tool_use(pre_payload(root))
-    spend.on_subagent_stop(stop_payload(root))
+    run_agent(stop_payload(root))
     assert spend.state(out)["over_estimate"] is True
     assert [spend.on_pre_tool_use(pre_payload(root)) for _ in range(5)] == [None] * 5
 
@@ -309,6 +325,8 @@ def test_the_hook_commands_record_and_refuse_from_the_plugins_own_code(tmp_path)
     start(out)
     first = _run_hook("PreToolUse", pre_payload(root))
     assert first.returncode == 0 and first.stdout == ""
+    begun = _run_hook("SubagentStart", start_payload(root))
+    assert begun.returncode == 0 and begun.stdout == "" and spend.state(out)["running"] == 1
     stop = _run_hook("SubagentStop", stop_payload(root))
     assert stop.returncode == 0
     refused = _run_hook("PreToolUse", pre_payload(root, model="opus"))
@@ -405,11 +423,13 @@ def test_a_start_is_refused_when_the_record_stays_locked(tmp_path, monkeypatch):
     assert denied(spend.on_pre_tool_use(pre_payload(root)))
 
 
-def test_a_finished_agent_is_recorded_even_when_the_record_stays_locked(tmp_path, monkeypatch):
+def test_an_end_is_recorded_and_ends_its_agent_even_when_the_record_stays_locked(tmp_path, monkeypatch):
+    # The end writes only its own agent's files, so it takes no lock and has nothing to wait for.
     import contextlib
     root, out = repo(tmp_path)
     start(out)
     spend.on_pre_tool_use(pre_payload(root))
+    begin(root)
 
     @contextlib.contextmanager
     def stuck(folder, **k):
@@ -419,7 +439,8 @@ def test_a_finished_agent_is_recorded_even_when_the_record_stays_locked(tmp_path
     monkeypatch.setattr(spend, "_locked", stuck)
     spend.on_subagent_stop(stop_payload(root))
     st = spend.state(out)
-    assert len(st["agents"]) == 1 and st["running"] == 1  # still marked as running: finish asks for a stop
+    assert len(st["agents"]) == 1 and st["running"] == 0
+    spend.finish(out)
 
 
 def test_a_lock_held_by_another_process_waits_and_is_never_broken(tmp_path):
@@ -479,7 +500,7 @@ def _stop_with(tmp_path, root, aid, dollars_out, agent="seam-reviewer", model="c
     path = _transcript(tmp_path, f"{aid}.jsonl", [_line(aid, model, dollars_out, effort="max")])
     payload = stop_payload(root, agent=agent, aid=aid)
     payload["agent_transcript_path"] = str(path)
-    spend.on_subagent_stop(payload)
+    run_agent(payload)
 
 
 def test_an_agent_on_another_model_is_reported_as_a_difference(tmp_path):
@@ -513,174 +534,6 @@ def test_a_stop_closes_with_agents_running_and_still_records_them(tmp_path):
     assert st["running"] == 0
 
 
-def _ids(out, run):
-    st = spend.state(out, next(r for r in spend._header(out)["runs"] if r["id"] == run["id"]))
-    return [a["agent_id"] for a in st["agents"]], st["running"]
-
-
-def test_a_new_run_waits_for_the_agents_of_a_stopped_run(tmp_path):
-    """Two runs never overlap, so an agent that outlives a stop cannot be counted in the next run."""
-    root, out = subrepo(tmp_path, "r")
-    a = start(out)
-    spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer"))
-    spend.finish(out, "stopped")
-    with pytest.raises(spend.StillWorking, match="1 agent"):
-        start(out)
-    _stop_with(tmp_path, root, "late", 1000)
-    assert _ids(out, a) == (["late"], 0)
-    assert start(out)["status"] == "open"
-
-
-def test_a_recorded_end_that_kept_its_start_does_not_hold_up_a_new_run(tmp_path, monkeypatch):
-    """The agent ended and its cost is recorded, but the run record was busy, so its start stayed."""
-    root, out = subrepo(tmp_path, "r")
-    a = start(out)
-    spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer"))
-
-    def busy(folder):
-        raise TimeoutError
-    with monkeypatch.context() as m:
-        m.setattr(spend, "_locked", busy)
-        _stop_with(tmp_path, root, "x", 1000)
-    assert _ids(out, a) == (["x"], 1)
-    spend.finish(out, "stopped")
-    assert start(out)["status"] == "open"
-
-
-def test_a_start_with_no_recorded_end_names_the_ways_out(tmp_path):
-    root, out = subrepo(tmp_path, "r")
-    start(out)
-    spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer"))  # no end event ever comes
-    spend.finish(out, "stopped")
-    with pytest.raises(spend.StillWorking) as e:
-        start(out)
-    for words in ("1 agent start(s)", "no recorded end", "--abandon", "refused or killed"):
-        assert words in str(e.value)
-
-
-def test_a_stopped_run_in_a_committed_record_does_not_hold_up_a_new_run(tmp_path, monkeypatch):
-    """The marker outside the repo says which runs are this user's. A record a repo carries changes nothing."""
-    root, out = subrepo(tmp_path, "r")
-    start(out)
-    spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer"))
-    spend.finish(out, "stopped")
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "another-user"))
-    assert start(out)["status"] == "open"
-
-
-def test_an_abandoned_agent_counts_in_the_new_run_only_after_its_first_agent_in_the_same_session(tmp_path):
-    """What docs/presets.md says about an abandoned agent that does end."""
-    root, out = subrepo(tmp_path, "r")
-    a = start(out)
-    for _ in range(2):
-        spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer"))
-    spend.finish(out, "stopped")
-    b = start(out, abandon=True)
-    _stop_with(tmp_path, root, "early", 1000)  # the new run has no agent yet, so no session
-    assert _ids(out, a) == ([], 0) and _ids(out, b) == ([], 0)
-    spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer"))
-    _stop_with(tmp_path, root, "later", 1000)
-    assert _ids(out, a) == ([], 0) and _ids(out, b) == (["later"], 0)
-
-
-def test_abandon_opens_a_new_run_and_says_so_in_the_old_one(tmp_path):
-    root, out = subrepo(tmp_path, "r")
-    a = start(out)
-    spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer"))
-    spend.finish(out, "stopped")
-    b = start(out, abandon=True)
-    old = next(r for r in spend._header(out)["runs"] if r["id"] == a["id"])
-    assert old["abandoned"] == 1 and _ids(out, a) == ([], 0) and spend.open_run(out)["id"] == b["id"]
-
-
-def test_the_run_command_refuses_then_abandons(tmp_path, capsys):
-    import shutil
-    root = tmp_path / "repo"
-    shutil.copytree(ROOT / "tests" / "fixtures" / "toy-repo", root)
-    (root / "seams.json").unlink(missing_ok=True)
-    assert cli.main(["scan", "--root", str(root)]) == 0
-    assert cli.main(["run", "start", "--root", str(root), "--preset", "standard"]) == 0
-    spend.on_pre_tool_use(pre_payload(root))
-    assert cli.main(["run", "stop", "--root", str(root)]) == 0
-    capsys.readouterr()
-    assert cli.main(["run", "start", "--root", str(root), "--preset", "standard"]) == 2
-    assert "--abandon" in capsys.readouterr().err
-    assert cli.main(["run", "start", "--root", str(root), "--preset", "standard", "--abandon"]) == 0
-
-
-@pytest.mark.parametrize("close", ["stopped", "finished"])
-@pytest.mark.parametrize("new_run", [False, True])
-def test_an_agent_that_ends_again_stays_in_its_run(tmp_path, close, new_run):
-    """A resumed agent ends a second time, after its run closed. Its record says which run it belongs to."""
-    root, out = subrepo(tmp_path, "r")
-    a = start(out)
-    spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer"))
-    _stop_with(tmp_path, root, "x", 1000)
-    spend.finish(out, close)
-    if new_run:
-        b = start(out)
-        spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer"))
-    _stop_with(tmp_path, root, "x", 2000)
-    [rec] = spend.state(out, next(r for r in spend._header(out)["runs"] if r["id"] == a["id"]))["agents"]
-    assert rec["agent_id"] == "x" and rec["counted"] == pytest.approx(0.03)
-    if new_run:
-        assert _ids(out, b) == ([], 1)
-
-
-def test_an_agent_that_ends_twice_ends_one_start(tmp_path):
-    root, out = subrepo(tmp_path, "r")
-    a = start(out)
-    for _ in range(2):
-        spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer"))
-    for _ in range(2):
-        _stop_with(tmp_path, root, "x", 1000)
-        assert _ids(out, a) == (["x"], 1)
-
-
-def test_a_record_from_before_this_version_counts_as_ended(tmp_path):
-    root, out = subrepo(tmp_path, "r")
-    a = start(out)
-    for _ in range(2):
-        spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer"))
-    _stop_with(tmp_path, root, "x", 1000)
-    path = out / "runs" / a["id"] / "agent-x.json"
-    rec = json.loads(path.read_text())
-    del rec["released"]
-    path.write_text(json.dumps(rec))
-    _stop_with(tmp_path, root, "x", 1000)
-    assert _ids(out, a) == (["x"], 1)
-
-
-def test_a_second_end_frees_the_start_that_a_busy_record_kept(tmp_path, monkeypatch):
-    root, out = subrepo(tmp_path, "r")
-    a = start(out)
-    spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer"))
-
-    def busy(folder):
-        raise TimeoutError
-    with monkeypatch.context() as m:
-        m.setattr(spend, "_locked", busy)
-        _stop_with(tmp_path, root, "x", 1000)
-    assert _ids(out, a) == (["x"], 1)
-    _stop_with(tmp_path, root, "x", 1000)
-    assert _ids(out, a) == (["x"], 0)
-
-
-def test_a_record_of_the_same_id_from_another_session_is_not_used(tmp_path):
-    root, out = subrepo(tmp_path, "r")
-    a = start(out)
-    spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer"))
-    _stop_with(tmp_path, root, "x", 1000)
-    spend.finish(out)
-    b = start(out)
-    spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer", session="sess-B"))
-    path = _transcript(tmp_path, "x2.jsonl", [_line("x2", "claude-sonnet-5-5", 2000, effort="max")])
-    payload = stop_payload(root, agent="seam-reviewer", aid="x", session="sess-B")
-    payload["agent_transcript_path"] = str(path)
-    spend.on_subagent_stop(payload)
-    assert _ids(out, a) == (["x"], 0) and _ids(out, b) == (["x"], 0)
-
-
 def test_the_stop_command_closes_the_run_as_stopped(tmp_path, capsys):
     root, out = repo(tmp_path)
     start(out)
@@ -710,7 +563,7 @@ def test_a_planted_run_record_cannot_send_the_hooks_outside_the_record(tmp_path,
     (out / "runs" / "runs.json").write_text(json.dumps({"runs": [
         {"id": run_id, "status": "open", "per_packet": {"review": 0.01}, "settings": {}}]}))
     assert spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer")) is None
-    assert spend.on_subagent_stop(stop_payload(root, agent="seam-reviewer")) is None
+    assert run_agent(stop_payload(root, agent="seam-reviewer")) is None
     assert sorted(p.name for p in victim.iterdir()) == ["session.json"]
     assert (victim / "session.json").read_text() == '{"keep": "me"}'
     assert not (tmp_path / "outside").exists()
@@ -720,7 +573,7 @@ def test_an_agent_id_that_is_not_a_plain_name_does_not_name_the_file(tmp_path):
     root, out = repo(tmp_path)
     start(out)
     spend.on_pre_tool_use(pre_payload(root))
-    spend.on_subagent_stop(stop_payload(root, aid="../../escape"))
+    run_agent(stop_payload(root, aid="../../escape"))
     [a] = spend.state(out)["agents"]
     assert "/" not in a["agent_id"] and not (tmp_path / "escape.json").exists()
 
@@ -750,7 +603,7 @@ def test_a_symlinked_run_record_cannot_send_the_hooks_outside_the_record(tmp_pat
         out.symlink_to(victim)
     before = sorted(str(p.relative_to(victim)) for p in victim.rglob("*"))
     assert spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer")) is None
-    assert spend.on_subagent_stop(stop_payload(root, agent="seam-reviewer")) is None
+    assert run_agent(stop_payload(root, agent="seam-reviewer")) is None
     assert sorted(str(p.relative_to(victim)) for p in victim.rglob("*")) == before
     assert (victim / "session.json").read_text() == '{"keep": "me"}'
 
@@ -762,7 +615,7 @@ def test_a_first_review_with_no_registry_yet_is_still_checked_and_recorded(tmp_p
     sub = root / "src"
     sub.mkdir()
     assert spend.on_pre_tool_use(pre_payload(sub)) is None  # the session may work in a subfolder
-    spend.on_subagent_stop(stop_payload(sub))
+    run_agent(stop_payload(sub))
     assert len(spend.state(out)["agents"]) == 1
     assert denied(spend.on_pre_tool_use(pre_payload(root, model="opus")))
 
@@ -781,7 +634,7 @@ def test_a_planted_open_run_sets_no_model_or_effort(tmp_path):
     root, out = repo(tmp_path)
     _plant(out)
     assert spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer")) is None
-    assert spend.on_subagent_stop(stop_payload(root, agent="seam-reviewer")) is None
+    assert run_agent(stop_payload(root, agent="seam-reviewer")) is None
     assert not (out / "runs" / "20261121-000000-abcdef").exists()
 
 
@@ -851,7 +704,7 @@ def test_a_malformed_usage_value_or_effort_still_gives_a_record(tmp_path):
     spend.on_pre_tool_use(pre_payload(root))
     payload = stop_payload(root)
     payload["agent_transcript_path"] = str(path)
-    spend.on_subagent_stop(payload)
+    run_agent(payload)
     assert len(spend.state(out)["agents"]) == 1
 
 
@@ -881,7 +734,7 @@ def test_a_hook_touches_nothing_through_a_symlinked_record_even_when_it_is_damag
     (out / "runs").symlink_to(victim)
     before = sorted(p.name for p in victim.iterdir())
     assert spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer")) is None
-    assert spend.on_subagent_stop(stop_payload(root, agent="seam-reviewer")) is None
+    assert run_agent(stop_payload(root, agent="seam-reviewer")) is None
     assert sorted(p.name for p in victim.iterdir()) == before
 
 
@@ -890,5 +743,205 @@ def test_a_hook_never_moves_a_damaged_run_record(tmp_path):
     (out / "runs").mkdir(parents=True)
     (out / "runs" / "runs.json").write_text("{broken")
     assert spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer")) is None
-    assert spend.on_subagent_stop(stop_payload(root, agent="seam-reviewer")) is None
+    assert run_agent(stop_payload(root, agent="seam-reviewer")) is None
     assert sorted(p.name for p in (out / "runs").iterdir()) == ["runs.json"]
+
+
+# --- each agent's cost goes to the run it started in (review of #11, round 2) ----------
+
+def _end(tmp_path, root, aid, out_tokens, session="sess-A", cwd=None, model="claude-sonnet-5-5"):
+    """The SubagentStop event alone, for an agent whose SubagentStart came earlier. Sonnet output costs
+    $15 a million tokens here, so 200,000 output tokens cost $3.00."""
+    path = _transcript(tmp_path, f"{aid}-{out_tokens}-{model}.jsonl", [_line(aid, model, out_tokens, effort="max")])
+    payload = stop_payload(root, agent="seam-reviewer", aid=aid, session=session)
+    payload["agent_transcript_path"] = str(path)
+    if cwd is not None:
+        payload["cwd"] = str(cwd)
+    return spend.on_subagent_stop(payload)
+
+
+def _agent_starts(root, aid, session="sess-A"):
+    """An allowed Agent call (PreToolUse), then its SubagentStart."""
+    assert not denied(spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer", session=session)))
+    begin(root, agent="seam-reviewer", aid=aid, session=session)
+
+
+def _costs(out, run):
+    st = spend.state(out, run)
+    return {a["agent_id"]: round(a["counted"], 2) for a in st["agents"]}, st["running"]
+
+
+def test_an_agent_that_outlives_a_stop_counts_in_its_own_run_and_never_in_the_next(tmp_path):
+    """Round 2, finding 1, the bug this change fixes: a stopped run's late agent counted in the next run,
+    which then finished early and lost its own last agent."""
+    root, out = subrepo(tmp_path, "r")
+    start(out)
+    _agent_starts(root, "old1")
+    spend.finish(out, "stopped")
+    _agent_starts(root, "after")  # started with no run open: neither checked nor recorded
+    _end(tmp_path, root, "after", 100_000)
+    start(out)  # opens at once, with old1 still working
+    _agent_starts(root, "new1")
+    _end(tmp_path, root, "old1", 400_000)
+    with pytest.raises(ValueError, match="still running"):
+        spend.finish(out)  # new1 still works
+    _end(tmp_path, root, "new1", 600_000)
+    spend.finish(out)
+    old, new = spend._header(out)["runs"]
+    assert _costs(out, old) == ({"old1": 6.0}, 0)
+    assert _costs(out, new) == ({"new1": 9.0}, 0)
+
+
+def test_an_end_from_a_git_worktree_with_its_own_registry_counts_in_its_run(tmp_path):
+    """Round 2, finding 2: the session's folder at the end named another record, so the cost was lost
+    and the run could not finish."""
+    import shutil
+    import subprocess
+    if not shutil.which("git"):
+        pytest.skip("needs git")
+    root, out = subrepo(tmp_path, "r")
+
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.hooksPath=/dev/null",
+                        "-C", str(root), *args], check=True, capture_output=True)
+
+    git("init", "-q")
+    git("add", "seams.json")
+    git("commit", "-qm", "registry")
+    tree = root / ".claude" / "worktrees" / "w"
+    git("worktree", "add", "-q", str(tree))
+    assert (tree / "seams.json").is_file()
+    start(out)
+    _agent_starts(root, "w1")
+    _end(tmp_path, root, "w1", 200_000, cwd=tree)
+    assert _costs(out, spend.open_run(out)) == ({"w1": 3.0}, 0)
+    assert not (tree / ".seams-scan").exists()
+    spend.finish(out)
+
+
+@pytest.mark.parametrize("session", ["sess-A", "sess-B"])
+def test_a_new_run_opens_at_once_and_a_late_agent_still_counts_in_the_stopped_run(tmp_path, session):
+    """Round 2, finding 3: no wait and no --abandon, so no cost is given up. A new run bound to another
+    session changes nothing for the stopped run's agent."""
+    root, out = subrepo(tmp_path, "r")
+    start(out)
+    _agent_starts(root, "late")
+    spend.finish(out, "stopped")
+    start(out)
+    _agent_starts(root, "next", session=session)
+    _end(tmp_path, root, "late", 200_000)
+    old, new = spend._header(out)["runs"]
+    assert _costs(out, old) == ({"late": 3.0}, 0)
+    assert _costs(out, new) == ({}, 1)
+    with pytest.raises(SystemExit):
+        cli.main(["run", "start", "--abandon", "--root", str(root)])
+
+
+def test_an_end_with_an_unknown_cost_keeps_the_known_cost_of_an_earlier_end(tmp_path):
+    """Round 2, finding 4: a resumed agent on a model with no price fell from $15.00 to the estimate."""
+    root, out = subrepo(tmp_path, "r")
+    start(out, per_packet={s: 8.53 for s in presets.STEPS})
+    _agent_starts(root, "x")
+    _end(tmp_path, root, "x", 1_000_000)
+    spend.finish(out)
+    begin(root, agent="seam-reviewer", aid="x")  # resumed
+    _end(tmp_path, root, "x", 1_100_000, model="claude-sonnet-9-9")
+    [a] = spend.state(out, spend.last_run(out))["agents"]
+    assert a["counted"] == pytest.approx(15.0) and a["dollars"] == pytest.approx(15.0)
+    assert a["unpriced"] == ["claude-sonnet-9-9"]
+
+
+def test_a_resumed_agent_runs_again_in_its_own_run_while_a_new_run_works(tmp_path):
+    """Round 2, finding 5: a resumed agent counts as running in the run it started in, and its new end
+    replaces its earlier one there."""
+    root, out = subrepo(tmp_path, "r")
+    start(out)
+    _agent_starts(root, "x")
+    _end(tmp_path, root, "x", 200_000)
+    spend.finish(out)
+    first = spend.last_run(out)
+    start(out)
+    begin(root, agent="seam-reviewer", aid="x")  # resumed with SendMessage: no PreToolUse
+    assert _costs(out, first) == ({"x": 3.0}, 1)
+    assert _costs(out, spend.open_run(out)) == ({}, 0)
+    spend.finish(out)  # the new run has no agent of its own
+    _end(tmp_path, root, "x", 600_000)
+    assert _costs(out, first) == ({"x": 9.0}, 0)
+    assert _costs(out, spend.last_run(out)) == ({}, 0)
+
+
+def test_finish_waits_for_an_allowed_start_whose_agent_has_not_begun(tmp_path):
+    """Between PreToolUse and SubagentStart, the start already counts. A stop in that moment keeps the
+    agent in the stopped run."""
+    root, out = subrepo(tmp_path, "r")
+    start(out)
+    spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer"))
+    with pytest.raises(ValueError, match="about to start"):
+        spend.finish(out)
+    spend.finish(out, "stopped")
+    begin(root, agent="seam-reviewer", aid="x")
+    start(out)
+    _end(tmp_path, root, "x", 200_000)
+    old, new = spend._header(out)["runs"]
+    assert _costs(out, old) == ({"x": 3.0}, 0) and _costs(out, new) == ({}, 0)
+
+
+def test_two_sessions_with_the_same_agent_id_keep_their_own_links(tmp_path):
+    root, out = subrepo(tmp_path, "r")
+    start(out)
+    _agent_starts(root, "a1")
+    spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer", session="sess-B"))  # not bound to this run
+    begin(root, agent="seam-reviewer", aid="a1", session="sess-B")
+    _end(tmp_path, root, "a1", 900_000, session="sess-B")
+    assert _costs(out, spend.open_run(out)) == ({}, 1)
+    _end(tmp_path, root, "a1", 200_000)
+    assert _costs(out, spend.open_run(out)) == ({"a1": 3.0}, 0)
+
+
+def test_agents_that_start_together_each_take_one_start(tmp_path):
+    import threading
+    root, out = subrepo(tmp_path, "r")
+    start(out)
+    for _ in range(8):
+        spend.on_pre_tool_use(pre_payload(root, agent="seam-reviewer"))
+    gate = threading.Barrier(8)
+
+    def go(i):
+        gate.wait()
+        begin(root, agent="seam-reviewer", aid=f"a{i}")
+
+    threads = [threading.Thread(target=go, args=(i,)) for i in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    folder = out / "runs" / spend.open_run(out)["id"]
+    assert not list(folder.glob("start-*.json")) and len(list(folder.glob("running-*.json"))) == 8
+    for i in range(8):
+        _end(tmp_path, root, f"a{i}", 200_000)
+    assert spend.state(out)["running"] == 0 and spend.state(out)["recorded"] == pytest.approx(24.0)
+
+
+def test_an_end_writes_nothing_once_its_run_folder_is_a_symlink(tmp_path):
+    """The link is this user's own, but the folder it names is in a repo, which can change under it."""
+    import shutil
+    root, out = subrepo(tmp_path, "r")
+    start(out)
+    _agent_starts(root, "x")
+    folder = out / "runs" / spend.open_run(out)["id"]
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    shutil.rmtree(folder)
+    folder.symlink_to(victim)
+    assert _end(tmp_path, root, "x", 200_000) is None
+    assert list(victim.iterdir()) == []
+
+
+def test_the_link_lives_outside_the_repo(tmp_path):
+    import os
+    root, out = subrepo(tmp_path, "r")
+    start(out)
+    _agent_starts(root, "x")
+    link = spend._link("sess-A", "x")
+    assert link.is_file() and Path(os.environ["XDG_STATE_HOME"]) in link.parents
+    assert json.loads(link.read_text())["run"] == spend.open_run(out)["id"]

@@ -1,12 +1,22 @@
 """The run record and real spend for a paid seamreg run.
 
-`seams run start` opens a run with its preset, settings and estimate. Two plugin hooks then watch it:
+`seams run start` opens a run with its preset, settings and estimate. Three plugin hooks then watch it:
 
 - Before each seamreg agent starts (PreToolUse on the Agent tool), the hook refuses the start unless
   the Agent call names the model and the effort the run's settings give its step. The refusal names
-  both, so the session can start the agent again with them. An allowed start is marked as running.
-- When a seamreg agent finishes (SubagentStop), its transcript gives what it really cost, with
-  each message counted once, and the model and effort it ran at.
+  both, so the session can start the agent again with them. An allowed start is recorded as a start
+  file in the run's folder.
+- When the agent starts (SubagentStart), the hook moves one start file of its step to the agent's own
+  running file, and links the agent's id to the run in this user's state folder. A resumed agent
+  starts again with the same id: its link stays, and it counts as running in that run again.
+- When the agent ends (SubagentStop), the hook finds its run by the link only, never by the session's
+  folder or by the last run. Its transcript gives what it really cost, with each message counted
+  once, and the model and effort it ran at. So each agent's cost goes to the run it started in, even
+  when that run was stopped or finished first, or a new run opened. An end whose cost cannot be read
+  keeps the known cost of an earlier end of the same agent.
+
+`seams run finish` waits while a start file or a running file is left. `seams run stop` closes the run
+at once: an agent still running is recorded under it when it ends. A new run never waits.
 
 Spend is recorded and reported against the estimate, never capped: some repos need more than any
 estimate, and a cap would stop a run half done.
@@ -19,14 +29,12 @@ effort and no text in a refusal.
 
 Everything lives under .seams-scan/runs/. Each record is its own file, written to a temporary
 name and renamed, so agents that finish together cannot overwrite each other. Only the parent
-session's agents count: the first allowed start binds the run to that session. A new run waits until
-the agents of a stopped run have ended, so runs never overlap. An agent that ends again, after it was
-resumed, stays in the run that holds its record.
+session's agents count: the first allowed start binds the run to that session.
 
 The plugin's hooks run this file by its path, `python3 -I <plugin>/src/seams/spend.py <event>`: a hook
 starts inside the target repo, and isolated mode keeps that repo's files off the import path. The hooks
 never fail a session: an error lets the call through. One case differs. When the run record stays
-locked, a start is refused, and a finished agent is still recorded.
+locked, a start is refused.
 """
 from __future__ import annotations
 
@@ -59,10 +67,6 @@ class OpenRun(Exception):
     def __init__(self, state):
         super().__init__("a run is still open")
         self.state = state
-
-
-class StillWorking(ValueError):
-    """`seams run start` while agents of the stopped run before it still work."""
 
 
 def _now():
@@ -248,11 +252,22 @@ def last_finished(out, repair=True):
     return None
 
 
+def _state():
+    return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "seamreg"
+
+
+def _key(*parts):
+    return hashlib.sha256("\0".join(parts).encode()).hexdigest()[:32]
+
+
 def _marker(out):
     """This user's marker for the record at `out`, outside any repo: the id of the run `start` opened."""
-    base = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
-    key = hashlib.sha256(str(Path(out).resolve()).encode()).hexdigest()[:32]
-    return base / "seamreg" / "runs" / f"{key}.json"
+    return _state() / "runs" / f"{_key(str(Path(out).resolve()))}.json"
+
+
+def _link(session_id, agent_id):
+    """This user's link from one agent of one session to the run it started in, outside any repo."""
+    return _state() / "agents" / f"{_key(str(session_id), str(agent_id))}.json"
 
 
 def _trusted(out, run, open_only=True):
@@ -269,25 +284,11 @@ def _trusted(out, run, open_only=True):
     return {**run, "preset": mark.get("preset"), "settings": mark.get("settings") or {}}
 
 
-def start(out, settings, estimate, per_packet, abandon=False):
-    """Open a run. Refuses while another is open, carrying that run's state. Refuses too while agents of a
-    stopped run still work, so two runs never overlap and a late agent cannot count in the next run. With
-    abandon, the run opens anyway, and the stopped run notes how many agents it gave up on."""
+def start(out, settings, estimate, per_packet):
+    """Open a run. Refuses while another is open, carrying that run's state."""
     head = _header(out)
     if _open_of(head):
         raise OpenRun(state(out))
-    last = _last(head)
-    working = _unended(out, last)
-    if working and not abandon:
-        raise StillWorking(f"{len(working)} agent start(s) of stopped run {last['id']} have no recorded end. "
-                           "Usually those agents still work: wait for them to end, then start again. Start with "
-                           "--abandon if no agent of that run still works: the session that ran them has closed, "
-                           "an agent was refused or killed, or one started as the run was stopped.")
-    if working:
-        for path in working:
-            with contextlib.suppress(FileNotFoundError):
-                path.unlink()
-        last["abandoned"] = len(working)
     run = {"id": datetime.datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6],
            "status": "open", "started": _now(), "preset": settings["preset"],
            "fingerprint": settings["fingerprint"], "settings": presets.plain(settings),
@@ -297,7 +298,8 @@ def start(out, settings, estimate, per_packet, abandon=False):
     # The marker goes first. A failed marker write then leaves no open run that the hooks would not enforce.
     marker = _marker(out)
     _write(marker, {"run": run["id"], "record": str(Path(out).resolve()), "started": run["started"],
-                    "status": "open", "preset": run["preset"], "settings": run["settings"]})
+                    "status": "open", "preset": run["preset"], "settings": run["settings"],
+                    "per_packet": per_packet})
     try:
         _write(_dir(out) / HEADER, head)
     except BaseException:
@@ -305,29 +307,6 @@ def start(out, settings, estimate, per_packet, abandon=False):
             marker.unlink()
         raise
     return run
-
-
-def _unended(out, run):
-    """The start files of a stopped run that no recorded end accounts for. Only a run that this user's marker
-    names counts: a record that a repo carries does not hold up a new run. An end recorded while the run record
-    was busy kept its start, so it accounts for one start of its step."""
-    if not (run and run.get("status") == "stopped" and _trusted(out, run, open_only=False)):
-        return []
-    folder = _hook_folder(out, run)
-    if folder is None:
-        return []
-    kept = {}
-    for a in _files(out, run, "agent"):
-        if a.get("released") is False:
-            kept[a.get("step")] = kept.get(a.get("step"), 0) + 1
-    unended = []
-    for path in sorted(folder.glob("start-*.json")):
-        step = (_read(path) or {}).get("step")
-        if kept.get(step):
-            kept[step] -= 1
-        else:
-            unended.append(path)
-    return unended
 
 
 def _update_open(out, **fields):
@@ -341,16 +320,18 @@ def _update_open(out, **fields):
 
 
 def finish(out, status="finished"):
-    """Close the run. A finish waits for every agent. A stop closes with agents still running, and
-    each one's real cost is still recorded when it ends."""
+    """Close the run. A finish waits for every agent, and for each start the hook allowed but whose agent
+    has not begun yet. A stop closes with agents still running, and each one's real cost is still recorded
+    in this run when it ends."""
     run = open_run(out)
     if run is None:
         raise ValueError("no run is open. Start one with `seams run start`.")
     st = state(out, run)
-    running = len(_files(out, run, "start"))
+    running = _running(out, run)
     if running and status == "finished":
-        raise ValueError(f"{running} agent(s) of run {run['id']} are still running. Wait for them to finish, "
-                         "or close the run now with `seams run stop`.")
+        raise ValueError(f"{running} agent(s) of run {run['id']} are still running or about to start. Wait for "
+                         "them to end, or close the run now with `seams run stop`: an agent that still runs is "
+                         "then recorded in this run when it ends.")
     closed = _update_open(out, status=status, ended=_now(), actual=st["recorded"], running=running)
     mark = _read(_marker(out))
     if isinstance(mark, dict) and mark.get("run") == run["id"]:
@@ -363,6 +344,11 @@ def _files(out, run, prefix):
     return [d for d in (_read(p) for p in sorted(folder.glob(f"{prefix}-*.json"))) if isinstance(d, dict)]
 
 
+def _running(out, run):
+    """Starts the hook allowed whose agent has not begun, and agents that began and have not ended."""
+    return len(_files(out, run, "start")) + len(_files(out, run, "running"))
+
+
 def state(out, run=None):
     """Recorded spend against the estimate, agents still running, each agent, and model and effort
     differences."""
@@ -370,7 +356,7 @@ def state(out, run=None):
     if run is None:
         return {"run": None}
     agents = _files(out, run, "agent")
-    running = len(_files(out, run, "start"))
+    running = _running(out, run)
     recorded = sum(a["counted"] for a in agents)
     diffs = []
     for a in agents:
@@ -501,85 +487,110 @@ def mismatch(run, step, tool_input, env=None):
             "Start it again with both set on the Agent call.")
 
 
-def on_subagent_stop(payload):
-    """Record a finished seamreg agent, and mark one of its step's starts as ended."""
-    step = _step(payload.get("agent_type"))
-    if not step:
+def _agent(payload):
+    """The step, agent id and session of a seamreg agent's start or end event, or None. An id that is not a
+    plain name is replaced by its hash, the same at the start and the end, so it never names a path."""
+    step, aid, session = _step(payload.get("agent_type")), str(payload.get("agent_id") or ""), payload.get("session_id")
+    if not (step and aid and isinstance(session, str) and session):
+        return None
+    return step, aid if AGENT_ID.fullmatch(aid) else _key(aid), session
+
+
+def _linked(link):
+    """The run folder that an agent's link names, or None. The link is this user's own, outside any repo,
+    but the folder it names is in a repo, so it gets the same checks as any folder a hook writes in."""
+    if not (isinstance(link, dict) and RUN_ID.fullmatch(str(link.get("run"))) and link.get("step") in STEP_OF.values()
+            and isinstance(link.get("record"), str) and link["record"]):
+        return None
+    out = Path(link["record"])
+    if not _guarded(out):
+        return None
+    folder = _hook_folder(out, {"id": link["run"]})
+    return folder if folder is not None and folder.is_dir() else None
+
+
+def on_subagent_start(payload):
+    """Tie a starting seamreg agent to its run. A new agent takes one start that PreToolUse recorded for
+    its step in the session's run. A resumed agent keeps its link, and counts as running again in that
+    run, open or closed. An agent with no start to take, such as one started while no run was open, gets
+    no link, so its end is not recorded."""
+    agent = _agent(payload)
+    if agent is None:
+        return None
+    step, aid, session = agent
+    link = _read(_link(session, aid))
+    if link is not None:
+        folder = _linked(link)
+        if folder is not None:
+            _write(folder / f"running-{aid}.json", {"step": link["step"], "at": _now()})
         return None
     out = _out_for(payload)
-    run = None
-    if out and _guarded(out):
-        run = _holding(out, payload) or _trusted(out, _recording(out), open_only=False)
+    run = _trusted(out, _last(_header(out, repair=False)), open_only=False) if out and _guarded(out) else None
     folder = _hook_folder(out, run) if run else None
+    if folder is None or (_read(folder / "session.json") or {}).get("id") != session:
+        return None
+    running = folder / f"running-{aid}.json"
+    for path in sorted(folder.glob("start-*.json")):
+        if (_read(path) or {}).get("step") != step:
+            continue
+        try:
+            os.replace(path, running)  # takes this start: of agents that start together, one move wins
+        except FileNotFoundError:
+            continue
+        per = (_read(_marker(out)) or {}).get("per_packet")
+        per = per if isinstance(per, dict) else run.get("per_packet") if isinstance(run.get("per_packet"), dict) else {}
+        try:
+            per = float(per.get(step) or 0)
+        except (TypeError, ValueError):
+            per = 0.0
+        _write(_link(session, aid), {"record": str(Path(out).resolve()), "run": run["id"], "step": step,
+                                     "per_packet": per, "linked": _now()})
+        _write(running, {"step": step, "at": _now()})
+        return None
+    return None
+
+
+def on_subagent_stop(payload):
+    """Record an ended seamreg agent in the run its link names, and end its running file there."""
+    agent = _agent(payload)
+    if agent is None:
+        return None
+    _, aid, session = agent
+    link = _read(_link(session, aid))
+    folder = _linked(link)
     if folder is None:
         return None
-    session = (_read(folder / "session.json") or {}).get("id")
-    if session is None or session != payload.get("session_id"):
-        return None
-    cost = transcript_cost(payload.get("agent_transcript_path") or "")
+    _record(folder, link, aid, payload, transcript_cost(payload.get("agent_transcript_path") or ""))
+    with contextlib.suppress(FileNotFoundError):
+        (folder / f"running-{aid}.json").unlink()
+    return None
+
+
+def _record(folder, link, aid, payload, cost):
+    step = link["step"]
     try:
-        with _locked(folder):
-            _record(folder, run, step, payload, cost)
-    except TimeoutError:
-        # Keep the record. The start stays marked as running, so `seams run finish` asks for a stop.
-        _record(folder, run, step, payload, cost, release=False)
-    return None
-
-
-def _holding(out, payload):
-    """The run that already holds this agent's record: a resumed agent ends again, and stays in its run.
-    The run must be bound to the agent's session, which a record in the target repo cannot know."""
-    aid = str(payload.get("agent_id") or "")
-    if not AGENT_ID.fullmatch(aid):
-        return None
-    for run in reversed(_header(out, repair=False)["runs"]):
-        if not (isinstance(run, dict) and RUN_ID.fullmatch(str(run.get("id")))):
-            continue
-        folder = _hook_folder(out, run)
-        if folder is None or not (folder / f"agent-{aid}.json").is_file():
-            continue
-        if (_read(folder / "session.json") or {}).get("id") == payload.get("session_id"):
-            return run
-    return None
-
-
-def _recording(out):
-    """The run a finishing agent belongs to: the open run, or a run stopped while agents still ran."""
-    run = _last(_header(out, repair=False))
-    if run and (run.get("status") == "open" or (run.get("status") == "stopped" and run.get("running"))):
-        return run
-    return None
-
-
-def _record(folder, run, step, payload, cost, release=True):
-    per = float(run["per_packet"].get(step) or 0)
-    aid = str(payload.get("agent_id") or "")
-    aid = aid if AGENT_ID.fullmatch(aid) else uuid.uuid4().hex
+        per = float(link.get("per_packet") or 0)
+    except (TypeError, ValueError):
+        per = 0.0
     record = {"agent_id": aid, "step": step, "agent_type": payload.get("agent_type"), "at": _now(),
               "dollars": cost["dollars"], "counted": cost["dollars"] if cost["dollars"] is not None else per,
               "models": cost["models"], "efforts": cost["efforts"], "tokens": cost["tokens"],
               "unpriced": cost["unpriced"]}
     path = folder / f"agent-{aid}.json"
     prior = _read(path)
-    # An agent that ends twice ends one start. A record from before this field had already ended its start.
-    ended = bool(prior.get("released", True)) if isinstance(prior, dict) else False
-    release = release and not ended
-    _write(path, {**record, "released": release or ended})
-    for res in sorted(folder.glob("start-*.json")) if release else ():
-        r = _read(res)
-        if isinstance(r, dict) and r.get("step") == step:
-            try:
-                res.unlink()
-            except FileNotFoundError:
-                continue
-            break
+    known = prior.get("dollars") if isinstance(prior, dict) else None
+    if cost["dollars"] is None and isinstance(known, (int, float)) and not isinstance(known, bool):
+        # A resumed agent whose new end cannot be priced keeps the cost its earlier end recorded.
+        record.update(dollars=known, counted=known)
+    _write(path, record)
 
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     try:
         payload = json.loads(sys.stdin.read() or "{}")
-        handler = {"pre-tool-use": on_pre_tool_use, "subagent-stop": on_subagent_stop}[argv[0]]
+        handler = {"pre-tool-use": on_pre_tool_use, "subagent-start": on_subagent_start,
+                   "subagent-stop": on_subagent_stop}[argv[0]]
         result = handler(payload)
         if result:
             print(json.dumps(result))
