@@ -55,7 +55,7 @@ The full format is [`schema/seams.schema.json`](../schema/seams.schema.json).
 - a listed `symbol` or tie `test` name no longer appears in its file,
 - `seams.primitives.json` or `seams.settings.json` exists and does not match its schema,
 - a primitive names a path that matches nothing, or a seam that does not exist or already has a primitive,
-- the notes are out of date.
+- the notes are missing or out of date, except a per-seam note that git ignores.
 
 A pass proves that every listed copy still exists. **It cannot find a copy that nobody listed.** A passing check never means the registry is complete.
 

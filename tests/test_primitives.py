@@ -554,6 +554,23 @@ def test_a_wider_rule_on_this_machine_does_not_fail_an_ignored_note(tmp_path, ca
     assert check.main(["--root", str(root)]) == 0, capsys.readouterr().out
 
 
+@pytest.mark.parametrize("rules", [".git/info/exclude", ".gitignore"])
+def test_an_ignored_block_is_still_checked(tmp_path, capsys, rules):
+    if not shutil.which("git"):
+        pytest.skip("needs git")
+    root = repo(tmp_path, [prim()])
+    set_notes(root, "claude-md")
+    _git(root, "init", "-q")
+    with open(root / rules, "a") as fh:
+        fh.write("CLAUDE.md\n")
+    assert check.main(["--root", str(root)]) == 1
+    assert "CLAUDE.md: the note is missing" in capsys.readouterr().out
+    assert check.main(["--root", str(root), "--notes"]) == 0
+    (root / "CLAUDE.md").write_text((root / "CLAUDE.md").read_text().replace("reuse it", "use it"))
+    assert check.main(["--root", str(root)]) == 1
+    assert "CLAUDE.md: the note is out of date" in capsys.readouterr().out
+
+
 def test_a_junction_is_walked_as_a_link(tmp_path, monkeypatch):
     # os.path.islink is False for a Windows junction, and its lstat says reparse point. The real thing is
     # checked on Windows by hand; here the two halves are faked one at a time.
