@@ -43,7 +43,7 @@
           }
         }
       ],
-      "description": "Where `seams_check.py --notes` puts a note for each seam. One value, or a list for a repo that more than one kind of agent works in. rules: one .claude/rules/seams/<id>.md per seam, which Claude Code loads when an agent reads a copy. cursor: one .cursor/rules/seams/<id>.mdc per seam, attached when a copy is in context. copilot: one .github/instructions/seams-<id>.instructions.md per seam, applied to its copies. claude-md and agents-md: a block in the nearest CLAUDE.md or AGENTS.md, high and medium risk only. claude-md-high and agents-md-high: the same block with high risk only. Leave it out for no notes."
+      "description": "Where `seams_check.py --notes` puts a note for each seam. One value, or a list for a repo that more than one kind of agent works in. rules: one .claude/rules/seams/<id>.md per seam, which Claude Code loads when an agent reads a copy. cursor: one .cursor/rules/seams/<id>.mdc per seam, attached when a copy is in context. copilot: one .github/instructions/seams-<id>.instructions.md per seam, applied to its copies. claude-md and agents-md: a block in the nearest CLAUDE.md or AGENTS.md that git does not ignore, high and medium risk only. claude-md-high and agents-md-high: the same block with high risk only. Leave it out for no notes."
     },
     "seams": {
       "type": "array",

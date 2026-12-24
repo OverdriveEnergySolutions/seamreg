@@ -1,0 +1,76 @@
+{
+  "primitives_version": 1,
+  "primitives": [
+    {
+      "id": "checker",
+      "name": "The checker",
+      "summary": "The registry format (SCHEMA), loading and validating seams.json, the change lookup, the text every hook and note prints for a seam, and the primitives map. Standard library only: users copy this file into their repos.",
+      "code": ["src/seams/check.py"],
+      "use": "from seams import check. Never import the seams package from check.py (record 0001)",
+      "docs": ["docs/concepts.md", "docs/usage.md", "docs/decisions/0001-checker-standard-library-only.md"],
+      "seams": ["registry-schema", "primitives-schema"]
+    },
+    {
+      "id": "scan-inventory",
+      "name": "The scan inventory",
+      "summary": "Which files the scan reads, which area each belongs to, which files are tests or generated, and the Lead record every detector returns.",
+      "code": ["src/seams/scan/inventory.py"],
+      "use": "from seams.scan.inventory import Inventory, Lead, is_test, kind_of"
+    },
+    {
+      "id": "lead-detectors",
+      "name": "Lead detectors",
+      "summary": "One module per kind of lead. Each reads the Inventory and returns Leads. A new kind is a new module, listed in scan/__init__.py.",
+      "code": ["src/seams/scan"],
+      "docs": ["docs/concepts.md"]
+    },
+    {
+      "id": "presets",
+      "name": "Presets",
+      "summary": "What each preset runs for each paid step: the agent, model, effort and measured rate, and the estimate built from them.",
+      "code": ["src/seams/presets.py"],
+      "use": "from seams import presets",
+      "docs": ["docs/presets.md", "docs/decisions/0003-two-presets.md"]
+    },
+    {
+      "id": "spend",
+      "name": "Run records and spend",
+      "summary": "A paid run's record, the hooks that refuse an agent at the wrong model or effort, and the cost of each agent.",
+      "code": ["src/seams/spend.py", "hooks/hooks.json"],
+      "use": "from seams import spend"
+    },
+    {
+      "id": "review-packets",
+      "name": "Review packets and merge",
+      "summary": "split.py groups the repo into packets for reviewer agents. merge.py checks what the reviewers claim and proposes registry entries.",
+      "code": ["src/seams/split.py", "src/seams/merge.py", "src/seams/brief.md"],
+      "use": "from seams import split, merge"
+    },
+    {
+      "id": "agent-passes",
+      "name": "Agent passes",
+      "summary": "Each pass writes packets and a brief for one kind of agent, and its --collect step reads the agents' JSON: drift check, risk re-rating, verdicts, ties and the lead check. They share no module yet.",
+      "code": ["src/seams/verify.py", "src/seams/rerate.py", "src/seams/verdict.py", "src/seams/tie.py", "src/seams/leadcheck.py"],
+      "docs": ["docs/passes.md"]
+    },
+    {
+      "id": "plugin-agents",
+      "name": "Plugin agents",
+      "summary": "The agent definitions the passes start. Each one reads its packet and follows the brief the packet names.",
+      "code": ["agents"]
+    },
+    {
+      "id": "plugin-skills",
+      "name": "Plugin skills",
+      "summary": "seams: use a registry in a change. seams-review: build a registry with a review.",
+      "code": ["skills"]
+    },
+    {
+      "id": "setup-snippets",
+      "name": "Setup snippets",
+      "summary": "The hook settings, CI files, MCP config and planning text that seams init prints for a repo.",
+      "code": ["src/seams/snippets"],
+      "docs": ["docs/usage.md"]
+    }
+  ]
+}
