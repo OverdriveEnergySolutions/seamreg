@@ -783,10 +783,15 @@ COMMENT_CLEAR = "<!-- seams-pr-comment: none -->"  # nothing to report: edit an 
 COMMENT_LIMIT = 60000  # GitHub refuses a comment over 65,536 characters
 
 
+# Each of these can take the opening backtick of a later code span: an escape, a link target, a bare URL, math.
+_MD_TAKES_BACKTICK = re.compile(r"[\\\[$]|:(?=//)|(?<=www)\.", re.I)
+
+
 def _md_plain(s):
     s = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    s = _MD_TAKES_BACKTICK.sub(lambda m: f"&#{ord(m.group())};", s)
     s = s.replace("`", "&#96;")  # a backtick with no partner would open a code span that runs into the next path
-    return re.sub(r"@(?=\w)", "@&#8203;", s)
+    return s.replace("@", "@&#8203;")
 
 
 def _md_text(s):

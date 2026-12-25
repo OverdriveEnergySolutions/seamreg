@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -53,6 +54,42 @@ def test_code_spans_keep_their_text():
     assert check._md_text("Every `seams <command>` and <b>") == "Every `seams <command>` and &lt;b&gt;"
     assert check._md_text("an `unclosed <span") == "an &#96;unclosed &lt;span"  # it would pair with the next path's backtick
     assert check._md_text("``a ` b`` @x") == "``a ` b`` @&#8203;x"
+
+
+SWALLOWS_THE_BACKTICK = {
+    "backslash": "a \\` @someone <b>x</b> `",
+    "three backslashes": "a \\\\\\` @someone <b>x</b> `",
+    "longer run": "a \\``` @someone <b>x</b> ```",
+    "link target": "[x](`a) @someone <b>x</b> `",
+    "image target": "![x](`a) @someone <b>x</b> `",
+    "bare url": "https://a.com/` @someone <b>x</b> `",
+    "www url": "WWW.a.com/` @someone <b>x</b> `",
+    "math": "$`a$ @someone <b>x</b> `",
+}
+
+
+@pytest.mark.parametrize("field", ["title", "must_agree", "primitive", "intentional_differences",
+                                   "drift source", "drift text"])
+@pytest.mark.parametrize("text", SWALLOWS_THE_BACKTICK.values(), ids=SWALLOWS_THE_BACKTICK.keys())
+def test_plain_text_cannot_take_the_backtick_that_opens_a_code_span(field, text):
+    s, prims = seam("s"), {"s": {"name": "p", "code": ["p.py"]}}
+    if field == "primitive":
+        prims["s"]["name"] = text
+    elif field.startswith("drift"):
+        s["drift"] = {"source": "scan", "text": "t", field.split()[1]: text}
+    else:
+        s[field] = text
+    out = check.markdown_report([(s, ["a.py"], ["b.ts"])], 1, "x", prims)
+    line = next(l for l in out.split("\n") if "someone" in l)
+    before = line[:line.index("someone")]
+    before = before[:before.rindex("`")]
+    assert not re.search(r"[\\\[$]|://|www\.", before, re.I)
+
+
+def test_a_primitive_name_cannot_open_a_link_around_the_path_after_it():
+    prims = {"s": {"name": "[x](", "code": ["a)) @someone"]}}
+    out = check.markdown_report([(seam("s"), ["a.py"], ["b.ts"])], 1, "x", prims)
+    assert "- Primitive: &#91;x]( (`a)) @someone`)" in out
 
 
 def test_report_fences_a_path_that_holds_a_backtick():
