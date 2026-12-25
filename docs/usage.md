@@ -26,7 +26,7 @@ seams writes in `.seams-scan` unless you pass `--out`. A folder you name with `-
 
 ## Pin or update a release
 
-The install lines in the README install what main holds that day. After that, Claude Code updates the plugin only when its version number changes, and that happens only at a release. To stay on one release, add its tag. The [releases page](https://github.com/OverdriveEnergySolutions/seamreg/releases) lists the tags, and [CHANGELOG.md](../CHANGELOG.md) says what changed. Use the same tag for the plugin and the command. Put the tag in place of `vX.Y.Z`.
+The install lines in the README install what main holds that day. Neither the command nor the plugin then updates by itself, unless you turn on auto-update for the marketplace in Claude Code. To update, or to stay on one release, use a tag as below. The [releases page](https://github.com/OverdriveEnergySolutions/seamreg/releases) lists the tags, and [CHANGELOG.md](../CHANGELOG.md) says what changed. Use the same tag for the plugin and the command. Put the tag in place of `vX.Y.Z`.
 
 **The command.** Use the tool you installed it with. To update, run the same line with the new tag:
 
