@@ -53,7 +53,7 @@ user must do. The maintainer decides when 1.0.0 comes.
    uvx --from "git+https://github.com/OverdriveEnergySolutions/seamreg@$COMMIT" seams --version
    ```
 
-   The last line must print `VERSION`.
+   The last line must print `seams X.Y.Z`, with the version you are releasing.
 4. **Tag it.** This is the one-way step:
 
    ```sh

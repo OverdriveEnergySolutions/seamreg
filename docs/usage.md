@@ -20,7 +20,7 @@ seams check           # fails when seams.json no longer matches the repo
 
 `seams init` copies the checker into your repo, so CI needs no install and no network. It is one file that uses only the Python standard library. It prints the setup snippets: a CI workflow, a Claude Code hook, a commit check, the planning text for `CLAUDE.md` or `AGENTS.md`, and two items for after the first review. For the commit check, it says which form fits your repo, or that your repo has no commit-hook setup that git tracks. They also live in [`src/seams/snippets/`](../src/seams/snippets/).
 
-`seams check` warns when your copy of the checker is a different version from the command. [Pin or update a release](#pin-or-update-a-release) says how to replace the copy.
+`seams check` warns when your copy of the checker is a different version from the command. If the copy is not at `scripts/seams_check.py`, add `--checker <path>`, or there is no warning. [Pin or update a release](#pin-or-update-a-release) says how to replace the copy.
 
 seams writes in `.seams-scan` unless you pass `--out`. A folder you name with `--out` must be new, empty, or one that seams made. seams marks its folders with a `.gitignore`, so git does not see what is in them. Older versions wrote a `.gitignore` of a lone `*`. Other tools write the same file, so it no longer counts, and seams refuses a typed `--out` folder that holds files and only that mark. The refusal names the lines to write in that `.gitignore`. `seams next` and `seams presets` only read, so they may read any folder except the repo and the folders above it. The default `.seams-scan` needs no change: the next scan writes the new mark.
 
@@ -28,11 +28,14 @@ seams writes in `.seams-scan` unless you pass `--out`. A folder you name with `-
 
 The install lines in the README install what main holds that day. After that, Claude Code updates the plugin only when its version number changes, and that happens only at a release. To stay on one release, add its tag. The [releases page](https://github.com/OverdriveEnergySolutions/seamreg/releases) lists the tags, and [CHANGELOG.md](../CHANGELOG.md) says what changed. Use the same tag for the plugin and the command. Put the tag in place of `vX.Y.Z`.
 
-**The command.** To update, run the same line with the new tag:
+**The command.** Use the tool you installed it with. To update, run the same line with the new tag:
 
 ```sh
 uv tool install git+https://github.com/OverdriveEnergySolutions/seamreg@vX.Y.Z
+# or: pipx install --force git+https://github.com/OverdriveEnergySolutions/seamreg@vX.Y.Z
 ```
+
+Without `--force`, pipx keeps the version you have.
 
 **The plugin**, in a shell:
 
@@ -41,7 +44,7 @@ claude plugin marketplace add OverdriveEnergySolutions/seamreg#vX.Y.Z
 claude plugin install seams@seamreg
 ```
 
-To pin it for everyone who works in one repo, add `--scope project` to both lines and commit `.claude/settings.json`. Each person then trusts the folder in Claude Code and runs `claude plugin install seams@seamreg --scope project` once in their own clone.
+These lines pin the plugin for you, in all your repos. Each person on a team runs them.
 
 Claude Code refuses to add a marketplace again at another tag. To update, or to pin a plugin that you installed without a tag, first run `claude plugin marketplace remove seamreg`. This also uninstalls the plugin. Then run the two lines again.
 
