@@ -34,6 +34,8 @@ CI runs both, on Python 3.9 and on a newer version. Put the output in the PR.
 - `docs/decisions/`: why the code is the way it is. Read before a big change.
 - `CONTRIBUTING.md`: how to report a miss, and the rules the code keeps.
 - `REVIEW.md`: which review a PR gets, what blocks it, and when to stop.
+- `RELEASING.md`: the version rule and the release steps. Only a release PR
+  changes the version.
 
 ## This repo's own seams
 
