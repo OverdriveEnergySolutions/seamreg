@@ -46,7 +46,7 @@ claude plugin install seams@seamreg
 
 These lines pin the plugin for you, in all your repos. Each person on a team runs them.
 
-Claude Code refuses to add a marketplace again at another tag. To update, or to pin a plugin that you installed without a tag, first run `claude plugin marketplace remove seamreg`. This also uninstalls the plugin. Then run the two lines again.
+Claude Code refuses to add a marketplace again at another tag. To update, or to pin a plugin that you installed without a tag, go to a folder outside any repo, such as your home folder. Run `claude plugin marketplace remove seamreg`, which also uninstalls the plugin. Then run the two lines again there. Inside a repo whose `.claude/settings.json` names seamreg, the remove command also deletes those entries from that file.
 
 **The checker in your repo.** CI and the hooks run this copy, and it changes only when you replace it. Update the command first. Then, in the repo:
 
