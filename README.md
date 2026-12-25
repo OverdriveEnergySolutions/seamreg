@@ -57,6 +57,9 @@ uv tool install git+https://github.com/OverdriveEnergySolutions/seamreg
 # or: pipx install git+https://github.com/OverdriveEnergySolutions/seamreg
 ```
 
+These lines follow main. To stay on one release, see
+[Pin or update a release](docs/usage.md#pin-or-update-a-release).
+
 In your repo, ask Claude to **"find this repo's seams"**. It shows two presets, standard and all-in,
 with what each would cost on your repo, and waits for your choice before it starts. When it finishes, it sets up the hooks, the notes and the CI check.
 

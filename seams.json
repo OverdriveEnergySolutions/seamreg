@@ -32,7 +32,7 @@
       "id": "version-number",
       "title": "Release version",
       "kind": "config",
-      "must_agree": "The package, the plugin and the checker state the same version.",
+      "must_agree": "The package, the plugin, the checker and the newest section of the changelog state the same version.",
       "copies": [
         {
           "path": "pyproject.toml",
@@ -45,6 +45,10 @@
         {
           "path": "src/seams/check.py",
           "symbol": "__version__ = \""
+        },
+        {
+          "path": "CHANGELOG.md",
+          "note": "The newest section's heading."
         }
       ],
       "consequence": "The copy warning in `seams check` compares the wrong numbers, so a repo can run an old checker without notice.",

@@ -1,0 +1,33 @@
+# Changelog
+
+What a user notices in each release, newest first. [RELEASING.md](RELEASING.md) says what each version step
+means, and [docs/usage.md](docs/usage.md#pin-or-update-a-release) says how to update.
+
+## 0.4.0
+
+The first release with a tag. The changes are against version 0.3.0, which was on main from 2026-11-23 and
+never had a tag.
+
+**Breaking**
+
+- seams refuses links in its output folder, and a `seams.json` link that leads outside the repo when a command
+  writes to it. If your `.seams-scan` is a link on purpose, pass the real folder with `--out`. (#8)
+- A folder you name with `--out` must be new, empty, or one that seams made. The refusal says what to do for a
+  folder that an older version made. (#12, #13)
+
+**New**
+
+- `seams.primitives.json`, an optional map of the modules that other code should reuse. The checker validates
+  it. The hooks, notes, lookups and pull request comment name the module to reuse. Replace your copied checker
+  before you add this file and write notes. The format of `seams.json` does not change. (#14)
+- `seams verdict`, a paid pass that says for each seam if its copies must stay apart or could live in one
+  place. (#5)
+- The scan reads committed schema dumps and Ruby word arrays, and finds files that skip a guard most others
+  call. (#3)
+- The Stop hook also reports broken settings, a broken map and stale notes. (#14)
+
+**Fixed**
+
+- `seams spend` shows the last run after it closes. (#10)
+- `seams rerate`, `seams verify` and `seams tie` with `--collect` now fail when there are no results to
+  collect. (#13)

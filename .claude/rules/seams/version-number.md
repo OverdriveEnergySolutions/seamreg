@@ -3,6 +3,7 @@ paths:
   - "pyproject.toml"
   - ".claude-plugin/plugin.json"
   - "src/seams/check.py"
+  - "CHANGELOG.md"
 ---
 <!-- Generated from seams.json by seams_check.py --notes. Edit seams.json, not this text. -->
 
@@ -10,7 +11,7 @@ The file you opened holds a copy of knowledge that other files must match. When 
 
 ```
 seam 'version-number' (risk medium): Release version
-  must agree: The package, the plugin and the checker state the same version.
-  copies: pyproject.toml, .claude-plugin/plugin.json, src/seams/check.py
+  must agree: The package, the plugin, the checker and the newest section of the changelog state the same version.
+  copies: pyproject.toml, .claude-plugin/plugin.json, src/seams/check.py, CHANGELOG.md
   tie: tests/test_own_seams.py (test_versions_agree), covers all
 ```

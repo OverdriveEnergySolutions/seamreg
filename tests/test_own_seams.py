@@ -23,7 +23,8 @@ def test_committed_schema_matches_generated():
 def test_versions_agree():
     pyproject = re.search(r'^version = "([^"]+)"', (ROOT / "pyproject.toml").read_text(), re.M)
     plugin = json.loads((ROOT / ".claude-plugin/plugin.json").read_text())["version"]
-    assert pyproject.group(1) == plugin == check.__version__
+    newest = re.search(r"^## (.+)$", (ROOT / "CHANGELOG.md").read_text(), re.M)
+    assert pyproject.group(1) == plugin == check.__version__ == newest.group(1)
 
 
 def _copies(seam_id):
