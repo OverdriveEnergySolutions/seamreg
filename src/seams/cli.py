@@ -859,7 +859,7 @@ def _spend_notes(st):
     if st["running"]:
         notes.append(f"{st['running']} agent(s) still running")
     if st["unknown"]:
-        notes.append(f"{len(st['unknown'])} agent(s) with cost unknown, counted at the estimate")
+        notes.append(f"{len(st['unknown'])} agent(s) with cost unknown, counted at the estimate or at an earlier known cost")
     for setting in ("model", "effort"):
         n = len({d["agent_id"] for d in st["differences"] if d["setting"] == setting})
         if n:
