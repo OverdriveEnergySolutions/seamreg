@@ -26,7 +26,7 @@ seams writes in `.seams-scan` unless you pass `--out`. A folder you name with `-
 
 ## Pin or update a release
 
-The install lines in the README follow main. To stay on one release, add its tag. The [releases page](https://github.com/OverdriveEnergySolutions/seamreg/releases) lists the tags, and [CHANGELOG.md](../CHANGELOG.md) says what changed. Use the same tag for the plugin and the command. Put the tag in place of `vX.Y.Z`.
+The install lines in the README install what main holds that day. After that, Claude Code updates the plugin only when its version number changes, and that happens only at a release. To stay on one release, add its tag. The [releases page](https://github.com/OverdriveEnergySolutions/seamreg/releases) lists the tags, and [CHANGELOG.md](../CHANGELOG.md) says what changed. Use the same tag for the plugin and the command. Put the tag in place of `vX.Y.Z`.
 
 **The command.** To update, run the same line with the new tag:
 
@@ -41,7 +41,7 @@ claude plugin marketplace add OverdriveEnergySolutions/seamreg#vX.Y.Z
 claude plugin install seams@seamreg
 ```
 
-To pin it for everyone who works in one repo, add `--scope project` to both lines and commit `.claude/settings.json`.
+To pin it for everyone who works in one repo, add `--scope project` to both lines and commit `.claude/settings.json`. Each person then trusts the folder in Claude Code and runs `claude plugin install seams@seamreg --scope project` once in their own clone.
 
 Claude Code refuses to add a marketplace again at another tag. To update, or to pin a plugin that you installed without a tag, first run `claude plugin marketplace remove seamreg`. This also uninstalls the plugin. Then run the two lines again.
 

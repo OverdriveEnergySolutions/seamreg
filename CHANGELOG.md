@@ -20,6 +20,8 @@ never had a tag.
 - `seams.primitives.json`, an optional map of the modules that other code should reuse. The checker validates
   it. The hooks, notes, lookups and pull request comment name the module to reuse. Replace your copied checker
   before you add this file and write notes. The format of `seams.json` does not change. (#14)
+- The planning text for `CLAUDE.md` or `AGENTS.md` (the snippet `agent-instructions.md`) tells agents to read that
+  map before they build. If you use the map, paste the new text over the old. (#14)
 - `seams verdict`, a paid pass that says for each seam if its copies must stay apart or could live in one
   place. (#5)
 - The scan reads committed schema dumps and Ruby word arrays, and finds files that skip a guard most others
