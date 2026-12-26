@@ -327,7 +327,7 @@ def cmd_rerate(args):
             lines, counts, errors = rerate.collect(reg, out)
             report = out / "rerate" / "rerate-report.md"
             report.write_text("# Risk re-rating report\n\n" + ("\n".join(lines) or "No risk changed.") + "\n",
-                              encoding="utf-8")
+                              encoding="utf-8", errors="replace")
             if errors:
                 print(f"seams: the result does not match the schema; {reg} is unchanged.", file=sys.stderr)
                 return 1

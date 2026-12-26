@@ -83,3 +83,13 @@ def test_a_changed_risk_with_no_reason_text_is_kept(tmp_path, capsys, reason):
     risks = {s["id"]: s["risk"] for s in json.loads((root / "seams.json").read_text())["seams"]}
     assert risks == {"s0": "high", "s1": "high", "s2": "low"}
     assert "`s0`: low to **high**. (no reason given)" in (root / ".seams-scan/rerate/rerate-report.md").read_text()
+
+
+def test_half_an_emoji_in_a_reason_does_not_lose_the_report(tmp_path, capsys):
+    root = repo(tmp_path)
+    cli.main(["rerate", "--root", str(root)])
+    (root / ".seams-scan/rerate/results/rr-01.json").write_text(
+        '[{"id": "s0", "risk": "high", "reason": "bad \\ud83d end"}, {"id": "s1", "risk": "high", "reason": "fine"}]')
+    assert cli.main(["rerate", "--root", str(root), "--collect"]) == 0
+    report = (root / ".seams-scan/rerate/rerate-report.md").read_text(encoding="utf-8")
+    assert "`s0`: low to **high**. bad ? end" in report and "`s1`: low to **high**. fine" in report
