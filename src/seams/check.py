@@ -60,7 +60,7 @@ import stat
 import sys
 from pathlib import Path
 
-__version__ = "0.4.0"
+__version__ = "0.4.1"
 
 REGISTRY = "seams.json"
 SKIP_DIRS = {".git", ".hg", ".svn", "node_modules", ".venv", "venv", "__pycache__",
