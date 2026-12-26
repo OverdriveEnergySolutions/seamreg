@@ -41,7 +41,7 @@ user must do. The maintainer decides when 1.0.0 comes.
    For the first release there is no tag, so read the whole log.
 2. **Open a release pull request.** Only this pull request changes the version. Set it in the files that the seam
    `version-number` lists, and add a section at the top of [CHANGELOG.md](CHANGELOG.md). Write what a user
-   notices, not the git log. If the version is already right, as for 0.4.0, skip this step.
+   notices, not the git log. If the version is already right, skip this step.
 3. **Check the commit on main**, after the merge. CI must be green on it: it runs the tests and the registry
    check. Then run that exact commit without installing it:
 
