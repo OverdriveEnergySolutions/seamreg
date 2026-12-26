@@ -4,7 +4,8 @@ A decision record says why the code is the way it is. Write one for a decision
 that spans more than one PR, or for a "no" that someone could ask again.
 
 To add one, copy `0000-template.md` and use the next free number. Keep it to
-half a page.
+half a page. For how the code behaves now, link to the doc that says it, so
+the record does not become one more copy to keep in step.
 
 A record is never deleted. When a new record replaces an old one, set the old
 status to "superseded by NNNN" and move its line below to Superseded. An agent
