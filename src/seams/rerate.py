@@ -99,7 +99,9 @@ def collect(registry_path, out):
             if old != new:
                 counts["up" if order[new] > order[old] else "down"] += 1
                 seam["risk"] = new
-                lines.append(f"- `{r['id']}`: {old} to **{new}**. {r.get('reason', '').strip()}")
+                reason = r.get("reason")
+                reason = reason.strip() if isinstance(reason, str) else "(no reason given)"
+                lines.append(f"- `{r['id']}`: {old} to **{new}**. {reason}")
     errors = check.validate_errors(data)
     if not errors:
         Path(registry_path).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")

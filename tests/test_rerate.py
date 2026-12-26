@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from seams import cli, rerate
 
 
@@ -69,3 +71,15 @@ def test_an_id_that_is_a_list_is_skipped_and_the_other_rows_count(tmp_path, caps
     report = (root / ".seams-scan/rerate/rerate-report.md").read_text()
     assert 'unknown id or risk: {"id": ["s1"]' in report
     assert "Not rated (1), risk unchanged: `s1`\n" in report
+
+
+@pytest.mark.parametrize("reason", [{"reason": None}, {"reason": ["x"]}, {}])
+def test_a_changed_risk_with_no_reason_text_is_kept(tmp_path, capsys, reason):
+    root = repo(tmp_path)
+    cli.main(["rerate", "--root", str(root)])
+    (root / ".seams-scan/rerate/results/rr-01.json").write_text(json.dumps([
+        {"id": "s0", "risk": "high", **reason}, {"id": "s1", "risk": "high", "reason": "r"}]))
+    assert cli.main(["rerate", "--root", str(root), "--collect"]) == 0
+    risks = {s["id"]: s["risk"] for s in json.loads((root / "seams.json").read_text())["seams"]}
+    assert risks == {"s0": "high", "s1": "high", "s2": "low"}
+    assert "`s0`: low to **high**. (no reason given)" in (root / ".seams-scan/rerate/rerate-report.md").read_text()
