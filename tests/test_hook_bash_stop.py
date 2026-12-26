@@ -281,7 +281,8 @@ def test_stop_names_a_block_edited_by_hand(repo):
     assert "the note is out of date" in stop(repo)["reason"]
 
 
-def test_a_gitignore_change_makes_the_hook_check_the_notes(repo, monkeypatch):
+@pytest.mark.parametrize("name", [".gitignore", ".gitmodules"])
+def test_a_change_to_a_git_file_that_places_notes_makes_the_hook_check_them(repo, monkeypatch, name):
     data = json.loads((repo / "seams.json").read_text())
     (repo / "seams.json").write_text(json.dumps({**data, "notes": "claude-md"}))
     assert check.main(["--root", str(repo), "--notes"]) == 0
@@ -290,7 +291,7 @@ def test_a_gitignore_change_makes_the_hook_check_the_notes(repo, monkeypatch):
     calls = []
     real = check.plan_notes
     monkeypatch.setattr(check, "plan_notes", lambda *a, **k: calls.append(1) or real(*a, **k))
-    (repo / ".gitignore").write_text("web/CLAUDE.md\n")
+    (repo / name).write_text("web/CLAUDE.md\n")
     stop(repo)
     assert calls == [1]
 

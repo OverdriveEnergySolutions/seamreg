@@ -435,3 +435,34 @@ def test_a_submodule_inside_a_submodule_is_this_repos_and_one_inside_a_clone_is_
         git(repo / d, "submodule", "update", "--init")
     want = check.plan_notes({"schema_version": 1, "seams": []}, repo)[0]
     assert set(want) == {"lib/CLAUDE.md", "lib/deep/CLAUDE.md"}
+
+
+@pytest.fixture
+def with_submodule(repo, tmp_path_factory):
+    def make(path):
+        theirs = repo_with_a_block(tmp_path_factory.mktemp("o") / "theirs", "CLAUDE.md")
+        git(repo, "init", "-q")
+        git(repo, "submodule", "add", str(theirs), path)
+        return repo
+    return make
+
+
+def test_a_submodule_counts_in_a_copy_of_the_repo_without_its_git_folder(with_submodule, capsys):
+    root = with_submodule("lib")
+    (root / "lib/status.py").write_text("x\n")
+    registry(root, "claude-md", {**HIGH, "copies": [{"path": "api/status.py"}, {"path": "lib/status.py"}]})
+    assert notes(root, capsys)[0] == 0 and HIGH["must_agree"] in (root / "lib/CLAUDE.md").read_text()
+    shutil.rmtree(root / ".git")
+    assert plain(root, capsys)[0] == 0
+
+
+@pytest.mark.parametrize("path, old, new", [
+    ("lib", "path = lib", "path = lib # shared"), ("lib", "path = lib", 'path = "lib" ; shared'),
+    ("a#b", "", ""), ('q"uote', "", ""), ("back\\slash", "", "")])
+def test_a_submodule_path_is_read_as_git_reads_it(with_submodule, path, old, new):
+    root = with_submodule(path)
+    listed = root / ".gitmodules"
+    listed.write_text(listed.read_text().replace(old, new) if old else listed.read_text())
+    said = subprocess.run(["git", "config", "-f", str(listed), "--get-regexp", r"\.path$"], capture_output=True, text=True)
+    assert said.stdout.endswith(f" {path}\n")
+    assert f"{path}/CLAUDE.md" in check.plan_notes({"schema_version": 1, "seams": []}, root)[0]

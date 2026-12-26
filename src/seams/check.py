@@ -537,14 +537,15 @@ def _submodule_paths(top):
         text = (top / ".gitmodules").read_text(encoding="utf-8", errors="surrogateescape")
     except OSError:
         return set()
-    return {os.path.normpath(p.strip('"')) for p in re.findall(r"(?mi)^[ \t]*path[ \t]*=[ \t]*(.*?)[ \t]*$", text)}
+    found = re.findall(r'(?mi)^[ \t]*path[ \t]*=[ \t]*(?:"((?:\\.|[^"\\\n])*)"|((?:\\.|[^#;\\\n])*))', text)
+    return {os.path.normpath(re.sub(r"\\(.)", r"\1", quoted or plain.strip())) for quoted, plain in found}
 
 
 def _is_separate_repo(folder):
     """A git repo that the repo around it does not list as a submodule. An old submodule's .git is a folder too."""
     if not (folder / ".git").exists():
         return False
-    top = next((p for p in folder.parents if (p / ".git").exists()), None)
+    top = next((p for name in (".git", ".gitmodules") for p in folder.parents if (p / name).exists()), None)
     return top is None or os.path.relpath(folder, top) not in _submodule_paths(top)
 
 
@@ -1135,8 +1136,9 @@ def _me(root):
 
 def _feeds_notes(path, root=None):
     """True for a file whose change can leave a note out of date."""
-    # .gitignore decides which CLAUDE.md files can hold a block, since an ignored one never reaches CI.
-    return (path in (REGISTRY, PRIMITIVES) or path.rsplit("/", 1)[-1] in ("CLAUDE.md", "AGENTS.md", ".gitignore")
+    # .gitignore and .gitmodules decide which CLAUDE.md files can hold a block.
+    return (path in (REGISTRY, PRIMITIVES)
+            or path.rsplit("/", 1)[-1] in ("CLAUDE.md", "AGENTS.md", ".gitignore", ".gitmodules")
             or any(_owned_note_file(m, path) for m in NOTE_FILES) or (root is not None and _is_checker(root, path)))
 
 
