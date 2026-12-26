@@ -783,14 +783,16 @@ COMMENT_CLEAR = "<!-- seams-pr-comment: none -->"  # nothing to report: edit an 
 COMMENT_LIMIT = 60000  # GitHub refuses a comment over 65,536 characters
 
 
-# Each of these can take the opening backtick of a later code span: an escape, a link target, a bare URL, math.
-_MD_TAKES_BACKTICK = re.compile(r"[\\\[$]|:(?=//)|(?<=www)\.", re.I)
+# These form emphasis, or take the opening backtick of a later code span: an escape, a link target, a bare URL.
+_MD_ACTIVE = re.compile(r"[\\\[*_~`]|:(?=//)|(?<=www)\.", re.I)
+_MD_FENCE_MAX = 80  # GitHub opens no code span with a longer fence
 
 
 def _md_plain(s):
     s = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    s = _MD_TAKES_BACKTICK.sub(lambda m: f"&#{ord(m.group())};", s)
-    s = s.replace("`", "&#96;")  # a backtick with no partner would open a code span that runs into the next path
+    s = _MD_ACTIVE.sub(lambda m: f"&#{ord(m.group())};", s)
+    s = s.replace("$", "<span>$</span>")  # GitHub decodes a character code before it looks for math
+    s = re.sub(r"\b(issues|pull|discussions)/(?=\d)", r"\1<span>/</span>", s)  # GitHub would cut the repo out of the address
     return s.replace("@", "@&#8203;")
 
 
@@ -801,7 +803,7 @@ def _md_text(s):
     span before its closing backticks, and the rest would show as markdown, @mentions and all."""
     out, pos = [], 0
     s = re.sub(r"[\r\n]+", " ", str(s))
-    for m in re.finditer(r"(`+)(?!`)(.+?)(?<!`)\1(?!`)", s, re.S):
+    for m in re.finditer(r"(?<!`)(`{1,%d})(?!`)(.+?)(?<!`)\1(?!`)" % _MD_FENCE_MAX, s, re.S):
         out += [_md_plain(s[pos:m.start()]), m.group(0)]
         pos = m.end()
     return "".join(out + [_md_plain(s[pos:])])
@@ -811,6 +813,8 @@ def _md_path(p):
     # A code span that holds a backtick needs a longer fence (CommonMark). A line break would end it early.
     p = re.sub(r"[\r\n]+", " ", p)
     fence = "`" * (max((len(m) for m in re.findall(r"`+", p)), default=0) + 1)
+    if len(fence) > _MD_FENCE_MAX:
+        return _md_plain(p)
     pad = " " if p.startswith("`") or p.endswith("`") else ""
     return f"{fence}{pad}{p}{pad}{fence}"
 

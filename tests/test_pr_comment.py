@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -56,22 +55,31 @@ def test_code_spans_keep_their_text():
     assert check._md_text("``a ` b`` @x") == "``a ` b`` @&#8203;x"
 
 
-SWALLOWS_THE_BACKTICK = {
-    "backslash": "a \\` @someone <b>x</b> `",
-    "three backslashes": "a \\\\\\` @someone <b>x</b> `",
-    "longer run": "a \\``` @someone <b>x</b> ```",
-    "link target": "[x](`a) @someone <b>x</b> `",
-    "image target": "![x](`a) @someone <b>x</b> `",
-    "bare url": "https://a.com/` @someone <b>x</b> `",
-    "www url": "WWW.a.com/` @someone <b>x</b> `",
-    "math": "$`a$ @someone <b>x</b> `",
+T81 = "`" * 81
+SHOWN_SAFELY = {
+    "backslash": ("a \\` @someone <b>x</b> `", "a &#92;` @someone <b>x</b> `"),
+    "three backslashes": ("a \\\\\\` @someone `", "a &#92;&#92;&#92;` @someone `"),
+    "longer run": ("a \\``` @someone ```", "a &#92;``` @someone ```"),
+    "link target": ("[x](`a) @someone `", "&#91;x](`a) @someone `"),
+    "image target": ("![x](`a) @someone `", "!&#91;x](`a) @someone `"),
+    "bare url": ("https://a.com/` @someone `", "https&#58;//a.com/` @someone `"),
+    "www url": ("www.a.com/` @someone `", "www&#46;a.com/` @someone `"),
+    "upper case www url": ("WWW.a.com/` @someone `", "WWW&#46;a.com/` @someone `"),
+    "math around a code span": ("$`@someone`$", "<span>$</span>`@someone`<span>$</span>"),
+    "math": ("$a_1$ @someone", "<span>$</span>a&#95;1<span>$</span> @&#8203;someone"),
+    "fence too long for GitHub": (f"{T81}<b>@someone</b>{T81}",
+                                  "&#96;" * 81 + "&lt;b&gt;@&#8203;someone&lt;/b&gt;" + "&#96;" * 81),
+    "fence too long, closed by a shorter one": (f"{T81}<b>@someone</b>{T81[1:]}",
+                                                "&#96;" * 81 + "&lt;b&gt;@&#8203;someone&lt;/b&gt;" + "&#96;" * 80),
+    "longest fence": (f"{T81[1:]}@someone{T81[1:]}", f"{T81[1:]}@someone{T81[1:]}"),
+    "nested marks": ("*a *a someone a* a*", "&#42;a &#42;a someone a&#42; a&#42;"),
 }
 
 
 @pytest.mark.parametrize("field", ["title", "must_agree", "primitive", "intentional_differences",
                                    "drift source", "drift text"])
-@pytest.mark.parametrize("text", SWALLOWS_THE_BACKTICK.values(), ids=SWALLOWS_THE_BACKTICK.keys())
-def test_plain_text_cannot_take_the_backtick_that_opens_a_code_span(field, text):
+@pytest.mark.parametrize("text,safe", SHOWN_SAFELY.values(), ids=SHOWN_SAFELY.keys())
+def test_registry_text_is_shown_safely_in_every_field(field, text, safe):
     s, prims = seam("s"), {"s": {"name": "p", "code": ["p.py"]}}
     if field == "primitive":
         prims["s"]["name"] = text
@@ -81,9 +89,19 @@ def test_plain_text_cannot_take_the_backtick_that_opens_a_code_span(field, text)
         s[field] = text
     out = check.markdown_report([(s, ["a.py"], ["b.ts"])], 1, "x", prims)
     line = next(l for l in out.split("\n") if "someone" in l)
-    before = line[:line.index("someone")]
-    before = before[:before.rindex("`")]
-    assert not re.search(r"[\\\[$]|://|www\.", before, re.I)
+    assert safe in line and "someone" not in line.replace(safe, "")
+
+
+@pytest.mark.parametrize("text,safe", [
+    ("https://a.com/pkg/__init__.py", "https&#58;//a.com/pkg/&#95;&#95;init&#95;&#95;.py"),
+    ("https://github.com/o/r/issues/1", "https&#58;//github.com/o/r/issues<span>/</span>1"),
+    ("https://github.com/o/r/pull/12/files", "https&#58;//github.com/o/r/pull<span>/</span>12/files"),
+    ("src/*.py and docs/*.md", "src/&#42;.py and docs/&#42;.md"),
+    (r"src/\*.py and docs/\*.md", "src/&#92;&#42;.py and docs/&#92;&#42;.md"),
+    ("~~x~~", "&#126;&#126;x&#126;&#126;"),
+])
+def test_addresses_and_globs_show_as_typed(text, safe):
+    assert check._md_text(text) == safe
 
 
 def test_a_primitive_name_cannot_open_a_link_around_the_path_after_it():
@@ -95,6 +113,8 @@ def test_a_primitive_name_cannot_open_a_link_around_the_path_after_it():
 def test_report_fences_a_path_that_holds_a_backtick():
     assert check._md_path("a`b.py") == "``a`b.py``"
     assert check._md_path("`x") == "`` `x ``"
+    assert check._md_path("`" * 79 + "a") == f"{T81[1:]} {'`' * 79}a {T81[1:]}"
+    assert check._md_path("`" * 80 + "<b>@x") == "&#96;" * 80 + "&lt;b&gt;@&#8203;x"
 
 
 def test_a_long_report_stays_under_the_comment_limit():
