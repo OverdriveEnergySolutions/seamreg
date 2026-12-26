@@ -343,3 +343,95 @@ def test_the_ignore_lines_share_rules_and_the_hook_file_and_nothing_else(tmp_pat
         return subprocess.run(["git", "-C", str(tmp_path), "check-ignore", "-q", p]).returncode == 0
     assert not ignored(".claude/rules/seams/x.md") and not ignored(".claude/settings.json")
     assert ignored(".claude/settings.local.json") and ignored("sub/.claude/settings.json")
+
+
+# --- another git repo inside this one ----------------------------------------------
+
+def git(folder, *a):
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "protocol.file.allow=always",
+                    "-C", str(folder), *a], check=True, capture_output=True)
+
+
+def committed(folder):
+    git(folder, "init", "-q")
+    git(folder, "add", "-A")
+    git(folder, "commit", "-qm", "x")
+
+
+def repo_with_a_block(folder, name):
+    folder.mkdir(parents=True)
+    (folder / name).write_text(f"# Theirs\n\n{check.BLOCK_START}\ntheir seams\n{check.BLOCK_END}\n")
+    committed(folder)
+    return folder
+
+
+BLOCK_FILES = pytest.mark.parametrize("mode, name", [("claude-md", "CLAUDE.md"), ("agents-md", "AGENTS.md")])
+
+
+@BLOCK_FILES
+@pytest.mark.parametrize("how", ["clone", "separate-git-dir", "no-notes-mode", "through-a-link"])
+def test_the_block_of_a_repo_cloned_into_this_one_is_left_alone(repo, tmp_path_factory, capsys, mode, name, how):
+    theirs = repo_with_a_block(tmp_path_factory.mktemp("o") / "theirs", name)
+    registry(repo, None if how == "no-notes-mode" else mode, HIGH)
+    (repo / ".gitignore").write_text("refs/\n")
+    notes(repo, capsys)
+    committed(repo)
+    extra = [f"--separate-git-dir={tmp_path_factory.mktemp('g') / 'git'}"] if how == "separate-git-dir" else []
+    git(repo, "clone", "-q", *extra, str(theirs), "refs/other")
+    if how == "through-a-link":
+        (repo / "a-link").symlink_to("refs/other", target_is_directory=True)
+    before = (repo / "refs/other" / name).read_bytes()
+    assert plain(repo, capsys)[0] == 0
+    code, out = notes(repo, capsys)
+    assert code == (2 if how == "no-notes-mode" else 0) and "other" not in out
+    assert (repo / "refs/other" / name).read_bytes() == before
+
+
+@BLOCK_FILES
+def test_a_copy_in_a_cloned_repo_puts_its_note_in_this_repo(repo, tmp_path_factory, capsys, mode, name):
+    theirs = repo_with_a_block(tmp_path_factory.mktemp("o") / "theirs", name)
+    (theirs / "status.py").write_text("x\n")
+    git(repo, "init", "-q")
+    git(repo, "clone", "-q", str(theirs), "other")
+    (repo / "other/status.py").write_text("x\n")
+    before = (repo / "other" / name).read_bytes()
+    registry(repo, mode, {**HIGH, "copies": [{"path": "api/status.py"}, {"path": "other/*.py"}]})
+    assert notes(repo, capsys)[0] == 0 and plain(repo, capsys)[0] == 0
+    assert "other/*.py" in (repo / name).read_text()
+    assert (repo / "other" / name).read_bytes() == before
+
+
+@BLOCK_FILES
+@pytest.mark.parametrize("git_folder_inside", [False, True])
+@pytest.mark.parametrize("root", [".", "app"])
+def test_a_submodule_keeps_its_notes_checked(repo, tmp_path_factory, capsys, mode, name, git_folder_inside, root):
+    theirs = repo_with_a_block(tmp_path_factory.mktemp("o") / "theirs", name)
+    root = repo / root
+    root.mkdir(exist_ok=True)
+    git(repo, "init", "-q")
+    sub = root / "libs/their lib"
+    if git_folder_inside:
+        git(repo, "clone", "-q", str(theirs), str(sub))
+    git(repo, "submodule", "add", str(theirs), sub.relative_to(repo).as_posix())
+    assert (sub / ".git").is_dir() == git_folder_inside
+    (sub / "status.py").write_text("x\n")
+    (root / "status.py").write_text("x\n")
+    registry(root, mode, {**HIGH, "copies": [{"path": "status.py"}, {"path": "libs/their lib/status.py"}]})
+    code, out = plain(root, capsys)
+    assert code == 1 and f"libs/their lib/{name}: the note is out of date" in out
+    assert notes(root, capsys)[0] == 0 and plain(root, capsys)[0] == 0
+    assert HIGH["must_agree"] in (sub / name).read_text() and "their seams" not in (sub / name).read_text()
+
+
+def test_a_submodule_inside_a_submodule_is_this_repos_and_one_inside_a_clone_is_not(repo, tmp_path_factory):
+    inner = repo_with_a_block(tmp_path_factory.mktemp("i") / "inner", "CLAUDE.md")
+    outer = repo_with_a_block(tmp_path_factory.mktemp("o") / "outer", "CLAUDE.md")
+    git(outer, "submodule", "add", str(inner), "deep")
+    git(outer, "commit", "-qm", "sub")
+    git(repo, "init", "-q")
+    git(repo, "submodule", "add", str(outer), "lib")
+    git(repo, "clone", "-q", str(outer), "clone")
+    for d in ("lib", "clone"):
+        git(repo / d, "submodule", "update", "--init")
+    want = check.plan_notes({"schema_version": 1, "seams": []}, repo)[0]
+    assert set(want) == {"lib/CLAUDE.md", "lib/deep/CLAUDE.md"}

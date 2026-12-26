@@ -532,6 +532,22 @@ def _is_worktree(folder):
     return os.path.isfile(os.path.join(gitdir, "commondir"))
 
 
+def _submodule_paths(top):
+    try:
+        text = (top / ".gitmodules").read_text(encoding="utf-8", errors="surrogateescape")
+    except OSError:
+        return set()
+    return {os.path.normpath(p.strip('"')) for p in re.findall(r"(?mi)^[ \t]*path[ \t]*=[ \t]*(.*?)[ \t]*$", text)}
+
+
+def _is_separate_repo(folder):
+    """A git repo that the repo around it does not list as a submodule. An old submodule's .git is a folder too."""
+    if not (folder / ".git").exists():
+        return False
+    top = next((p for p in folder.parents if (p / ".git").exists()), None)
+    return top is None or os.path.relpath(folder, top) not in _submodule_paths(top)
+
+
 class Repo:
     """Files under `root`, read lazily and at most once."""
 
@@ -562,6 +578,10 @@ class Repo:
                 found.append(n if rel == "." else f"{rel}/{n}")
             self._files = found
         return self._files
+
+    def in_separate_repo(self, rel):
+        folder = Path(os.path.realpath((self.root / rel).parent))
+        return any(self.real_root in p.parents and _is_separate_repo(p) for p in (folder, *folder.parents))
 
     def holds_a_file(self, folder):
         """True when the walk finds a file under `folder`, also when it is a link to a file elsewhere in the repo.
@@ -1416,7 +1436,7 @@ def plan_notes(data, root, repo=None, links=True):
     for name in ("CLAUDE.md", "AGENTS.md"):
         mode = next((m for m in modes if m in NOTE_BLOCKS and NOTE_BLOCKS[m][0] == name), None)
         risks = NOTE_BLOCKS[mode][1] if mode else ()
-        existing = {f for f in files if f.rsplit("/", 1)[-1] == name}
+        existing = {f for f in files if f.rsplit("/", 1)[-1] == name and not repo.in_separate_repo(f)}
         # A file git ignores is on this machine only, so a block there would be missing everywhere else.
         homes = existing - _ignored_among(root, existing) if mode else existing
         blocks = {}
@@ -1474,7 +1494,7 @@ def note_words(data, root):
             text = repo.text(rel)
             if GENERATED in text:
                 total += len(text.split())
-        elif rel.rsplit("/", 1)[-1] in ("CLAUDE.md", "AGENTS.md"):
+        elif rel.rsplit("/", 1)[-1] in ("CLAUDE.md", "AGENTS.md") and not repo.in_separate_repo(rel):
             text = repo.text(rel)
             if BLOCK_START in text and BLOCK_END in text:
                 total += len(text[text.index(BLOCK_START):text.index(BLOCK_END)].split())

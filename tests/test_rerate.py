@@ -55,3 +55,17 @@ def test_ids_naming_no_recorded_seam_is_an_error(tmp_path, capsys):
     root = repo(tmp_path, 2)
     assert cli.main(["rerate", "--root", str(root), "--ids", "nope"]) == 2
     assert "nope" in capsys.readouterr().err
+
+
+def test_an_id_that_is_a_list_is_skipped_and_the_other_rows_count(tmp_path, capsys):
+    root = repo(tmp_path)
+    cli.main(["rerate", "--root", str(root)])
+    (root / ".seams-scan/rerate/results/rr-01.json").write_text(json.dumps([
+        {"id": "s0", "risk": "high", "reason": "r"}, {"id": ["s1"], "risk": "high"}, {"id": "s2", "risk": "high"}]))
+    assert cli.main(["rerate", "--root", str(root), "--collect"]) == 0
+    assert "2 seams rated" in capsys.readouterr().out
+    risks = {s["id"]: s["risk"] for s in json.loads((root / "seams.json").read_text())["seams"]}
+    assert risks == {"s0": "high", "s1": "low", "s2": "high"}
+    report = (root / ".seams-scan/rerate/rerate-report.md").read_text()
+    assert 'unknown id or risk: {"id": ["s1"]' in report
+    assert "Not rated (1), risk unchanged: `s1`\n" in report
