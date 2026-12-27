@@ -17,6 +17,7 @@ from pathlib import Path
 
 from seams import OUT_DIR
 from seams import check as checker
+from seams import results
 from seams.check import RULES_IGNORE_LINES
 from seams import split as splitter
 
@@ -362,7 +363,7 @@ def cmd_verdict(args):
                 return 2
             lines, counts = verdict.collect(reg, args.root, out)
             report = out / "verdict" / "verdict-report.md"
-            verdict._write(report, "# Verdict report\n\n" + "\n".join(lines) + "\n")
+            results.write(report, "# Verdict report\n\n" + "\n".join(lines) + "\n")
             print(f"{counts['rated']} seams have a verdict from {counts['files']} file(s): {counts['guard']} guard, "
                   f"{counts['collapse']} collapse ({counts['reversible_easy']} easy to undo). {counts['missing']} have "
                   f"none. {counts['earlier']} are from an earlier run. Written to {out / 'verdict' / verdict.OUTPUT}. Report: {report}. The registry is unchanged.")
@@ -415,9 +416,9 @@ def cmd_verify(args):
             return 2
         report = out / "verify" / "verify-report.md"
         report.parent.mkdir(parents=True, exist_ok=True)
-        report.write_text("# Drift check report\n\nDrift here comes from reading code. Confirm it before "
+        results.write(report, "# Drift check report\n\nDrift here comes from reading code. Confirm it before "
                           "anyone calls it a bug: read both sides, and when the copies differ as stated, run "
-                          "`seams apply --confirm <id,id>`.\n\n" + "\n".join(lines) + "\n", encoding="utf-8")
+                          "`seams apply --confirm <id,id>`.\n\n" + "\n".join(lines) + "\n")
         if private:
             from seams import merge
             merge.write_private(out / "verify" / "private-findings.md",
@@ -905,7 +906,7 @@ def cmd_triage(args):
         return 2
     text = passes.triage_text(data, args.top)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "triage.md").write_text(text, encoding="utf-8")
+    results.write(out / "triage.md", text)
     print(text, end="")
     print(f"Saved: {out / 'triage.md'}")
     return 0
@@ -926,7 +927,7 @@ def cmd_tie(args):
             lines, errors, counts = tie.collect(reg, args.root, out)
             report = out / "tie" / "tie-report.md"
             report.parent.mkdir(parents=True, exist_ok=True)
-            report.write_text("# Tie report\n\n" + "\n".join(lines) + "\n", encoding="utf-8")
+            results.write(report, "# Tie report\n\n" + "\n".join(lines) + "\n")
             print("\n".join(lines))
             if errors:
                 print(f"seams: the result does not match the schema; {reg} is unchanged.", file=sys.stderr)
@@ -1275,6 +1276,9 @@ def build_parser():
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):  # the same as in the checker: show a character's code, do not stop
+            stream.reconfigure(errors="backslashreplace")
     problem = out_problem(args)
     if problem:
         why = "" if args.command in ONLY_READ else " seams writes a .gitignore and clears folders in its output folder."
