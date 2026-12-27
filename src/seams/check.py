@@ -540,20 +540,22 @@ def _is_worktree(folder):
             and os.path.isfile(os.path.join(gitdir, "commondir")))
 
 
-def _is_separate_repo(folder):
-    """A git repo that the repo around it does not track, neither as a submodule nor as plain files.
-    False when git cannot say, such as in a copy without its .git folder."""
+def _is_repo(folder):
     gitdir = _git_folder(folder)
-    if gitdir is None or not os.path.isfile(os.path.join(gitdir, "HEAD")):
-        return False
+    return gitdir is not None and os.path.isfile(os.path.join(gitdir, "HEAD"))
+
+
+def _tracks(folder, name):
+    """True when the git repo that holds `folder` tracks `name` there, as a submodule or as files. None when git
+    cannot say, such as in a copy without its .git folder."""
     # In a commit hook git sets these for the outer repo, and they would change what `-C` means.
     env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX")}
     try:
-        run = subprocess.run([*GIT, "--literal-pathspecs", "-C", str(folder.parent), "ls-files", "-z", "--", folder.name],
+        run = subprocess.run([*GIT, "--literal-pathspecs", "-C", str(folder), "ls-files", "-z", "--", name],
                              capture_output=True, timeout=60, env=env)
     except (OSError, subprocess.TimeoutExpired):
-        return False
-    return run.returncode == 0 and not run.stdout
+        return None
+    return bool(run.stdout) if run.returncode == 0 else None
 
 
 class Repo:
@@ -565,6 +567,7 @@ class Repo:
         self._files = None
         self._text = {}
         self._separate = {}
+        self._root_tracked = None
 
     def inside(self, full):
         """True when `full`, after following every link, is inside the repo."""
@@ -589,12 +592,23 @@ class Repo:
         return self._files
 
     def in_separate_repo(self, rel):
+        """True for a file in a git repo that the repo around it does not track."""
         folder = Path(os.path.realpath((self.root / rel).parent))
         if folder not in self._separate:
-            self._separate[folder] = any(
-                self.real_root in p.parents and os.path.lexists(p / ".git") and _is_separate_repo(p)
-                for p in (folder, *folder.parents))
+            self._separate[folder] = any(self.real_root in p.parents and _is_repo(p) and self._is_separate(p)
+                                         for p in (folder, *folder.parents))
         return self._separate[folder]
+
+    def _is_separate(self, folder):
+        around = [p for p in folder.parents if p == self.real_root or self.real_root in p.parents]
+        if not any(_is_repo(p) for p in around):
+            # git answers from a repo above the root. One that tracks nothing here, such as dotfiles in the
+            # home folder, knows nothing about these clones.
+            if self._root_tracked is None:
+                self._root_tracked = bool(_tracks(self.real_root, "."))
+            if not self._root_tracked:
+                return False
+        return _tracks(folder.parent, folder.name) is False
 
     def holds_a_file(self, folder):
         """True when the walk finds a file under `folder`, also when it is a link to a file elsewhere in the repo.
@@ -1150,7 +1164,9 @@ def _feeds_notes(path, root=None):
     """True for a file whose change can leave a note out of date."""
     # .gitignore decides which CLAUDE.md files can hold a block, since an ignored one never reaches CI.
     return (path in (REGISTRY, PRIMITIVES) or path.rsplit("/", 1)[-1] in ("CLAUDE.md", "AGENTS.md", ".gitignore")
-            or any(_owned_note_file(m, path) for m in NOTE_FILES) or (root is not None and _is_checker(root, path)))
+            or any(_owned_note_file(m, path) for m in NOTE_FILES) or (root is not None and _is_checker(root, path))
+            # git names a nested repo by its folder. Adding or removing a submodule changes which files hold blocks.
+            or (root is not None and os.path.isdir(os.path.join(root, path))))
 
 
 def _may_be_checker(rel):

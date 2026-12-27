@@ -564,3 +564,59 @@ def test_the_check_in_a_commit_hook_of_a_worktree_keeps_submodules(with_submodul
     run = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", str(tree), "commit", "-qm", "y"],
                          capture_output=True, text=True)
     assert run.returncode == 0, run.stdout + run.stderr
+
+
+@pytest.mark.parametrize("registry_tracked", [False, True])
+def test_a_repo_above_the_root_counts_only_when_it_tracks_something_there(tmp_path_factory, capsys, registry_tracked):
+    home = tmp_path_factory.mktemp("home")
+    root = home / "work"
+    (root / "api").mkdir(parents=True)
+    (root / "api/status.py").write_text("x\n")
+    registry(root, "claude-md", {**HIGH, "copies": [{"path": "api/status.py"}, {"path": "one/status.py"}]})
+    (home / ".bashrc").write_text("x\n")
+    git(home, "init", "-q")
+    git(home, "add", ".bashrc", *(["work"] if registry_tracked else []))
+    one = repo_with_a_block(root / "one", "CLAUDE.md")
+    (one / "status.py").write_text("x\n")
+    assert notes(root, capsys)[0] == 0 and plain(root, capsys)[0] == 0
+    assert ("their seams" in (one / "CLAUDE.md").read_text()) == registry_tracked
+
+
+def test_a_root_that_is_itself_an_untracked_clone_keeps_its_notes(repo, tmp_path_factory, capsys):
+    outer = tmp_path_factory.mktemp("outer")
+    git(outer, "init", "-q")
+    root = outer / "clone"
+    shutil.copytree(repo, root)
+    (root / "api/CLAUDE.md").write_text("# api\n")
+    committed(root)
+    registry(root, "claude-md", HIGH)
+    assert notes(root, capsys)[0] == 0
+    assert HIGH["must_agree"] in (root / "api/CLAUDE.md").read_text()
+
+
+def test_the_word_count_leaves_out_a_clones_block(repo, tmp_path_factory):
+    theirs = repo_with_a_block(tmp_path_factory.mktemp("o") / "theirs", "CLAUDE.md")
+    git(repo, "init", "-q")
+    git(repo, "clone", "-q", str(theirs), "other")
+    assert check.note_words({"schema_version": 1, "seams": []}, repo) == 0
+
+
+@pytest.mark.parametrize("root", [".", "app"])
+def test_the_stop_hook_names_notes_made_stale_by_a_submodule(repo, tmp_path_factory, capsys, root):
+    theirs = repo_with_a_block(tmp_path_factory.mktemp("o") / "theirs", "CLAUDE.md")
+    top, root = repo, repo / root
+    root.mkdir(exist_ok=True)
+    (root / "status.py").write_text("x\n")
+    (theirs / "status.py").write_text("x\n")
+    committed(theirs)
+    git(top, "init", "-q")
+    registry(root, "claude-md", {**HIGH, "copies": [{"path": "status.py"}, {"path": "lib/status.py"}]})
+    git(top, "add", "-A")
+    git(top, "clone", "-q", str(theirs), str(root / "lib"))
+    assert notes(root, capsys)[0] == 0
+    git(top, "add", "--", ".", ":!" + (root / "lib").relative_to(top).as_posix())
+    git(top, "commit", "-qm", "x")
+    payload = json.dumps({"cwd": str(root)})
+    assert "out of date" not in json.dumps(check.run_stop_hook(payload, root))
+    git(top, "submodule", "add", str(theirs), (root / "lib").relative_to(top).as_posix())
+    assert "lib/CLAUDE.md: the note is out of date" in check.run_stop_hook(payload, root)["reason"]
