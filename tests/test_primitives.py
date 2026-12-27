@@ -471,7 +471,7 @@ def test_the_name_of_the_checker_never_raises_and_finds_a_moved_copy(tmp_path, m
     root = repo(tmp_path)
     body = Path(check.__file__).read_text()
     monkeypatch.setattr(check, "__file__", "/usr/lib/python3/site-packages/seams/check.py")
-    assert check._me(root) == "scripts/seams_check.py"  # no copy anywhere: the usual place
+    assert check._me(root) is None  # no copy anywhere
     (root / "tools").mkdir()
     (root / "tools/x.py").write_text(body)
     assert check._me(root) == "tools/x.py"
@@ -479,7 +479,7 @@ def test_the_name_of_the_checker_never_raises_and_finds_a_moved_copy(tmp_path, m
     def boom(*a):
         raise RuntimeError("Symlink loop")
     monkeypatch.setattr(check, "relative", boom)
-    assert check._me(root) == "scripts/seams_check.py"
+    assert check._me(root) is None
 
 
 def test_a_backtick_in_a_path_gets_a_longer_fence_in_the_block():

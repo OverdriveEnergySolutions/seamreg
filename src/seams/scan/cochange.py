@@ -14,6 +14,7 @@ from __future__ import annotations
 import collections
 import itertools
 import subprocess
+import sys
 
 from seams import check
 from seams.scan.inventory import Lead, is_test
@@ -29,10 +30,16 @@ def history(root):
     is off: it made git log 100 times slower, and a renamed file only loses its older pairs."""
     try:
         run = subprocess.run([*check.GIT, "-C", str(root), "log", "--no-merges", "--name-only", "--format=tformat:@@", "--no-renames",
-                              f"--max-count={MAX_COMMITS}"], capture_output=True, timeout=120)
+                              f"--max-count={MAX_COMMITS}"], capture_output=True, timeout=120,
+                             env=check.offline())
     except (OSError, subprocess.TimeoutExpired):
         return []
     if run.returncode != 0:
+        head = subprocess.run([*check.GIT, "-C", str(root), "rev-parse", "-q", "--verify", "HEAD"], capture_output=True,
+                              timeout=60, env=check.offline())
+        if head.returncode == 0:  # there is history, and git could not read it
+            print("seams: warning: git could not read the history, so this scan has no co-change leads. A partial "
+                  "clone may lack the data, and seams does not let git fetch it. Scan a full clone.", file=sys.stderr)
         return []
     commits, cur = [], None
     for line in run.stdout.decode("utf-8", "replace").split("\n"):

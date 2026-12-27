@@ -10,6 +10,7 @@ import bisect
 import os
 import re
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -147,12 +148,31 @@ def _git_files(root):
     try:
         run = subprocess.run(
             [*check.GIT, "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-            capture_output=True, timeout=60)
+            capture_output=True, timeout=60, env=check.offline())
     except (OSError, subprocess.TimeoutExpired):
         return None
     if run.returncode != 0:
         return None
+    for p in _unread_ignore_files(root):
+        print(f"seams: warning: git could not read {p!a}, so this scan may include files it ignores. A partial clone "
+              "lacks that file, and seams does not let git fetch it. Scan a full clone.", file=sys.stderr)
     return [p for p in run.stdout.decode("utf-8", "replace").split("\0") if p]
+
+
+def _unread_ignore_files(root):
+    """The tracked .gitignore files whose text is neither on disk nor in this clone. git says nothing about them."""
+    def ask(*args, **kw):
+        return subprocess.run([*check.GIT, "-C", str(root), *args], capture_output=True, timeout=60,
+                              env=check.offline(), **kw).stdout
+    try:
+        listed = ask("ls-files", "-t", "-s", "-z", "--", ":(top,glob)**/.gitignore").split(b"\0")
+        skipped = [e.split(b"\t", 1) for e in listed if e.startswith(b"S ")]  # S: a sparse checkout leaves it out
+        if not skipped:
+            return []
+        said = ask("cat-file", "--batch-check", input=b"".join(m.split()[2] + b"\n" for m, _ in skipped))
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return [os.fsdecode(p) for (_, p), a in zip(skipped, said.splitlines()) if a.endswith(b" missing")]
 
 
 def _walk_files(root):

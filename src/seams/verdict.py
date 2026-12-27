@@ -120,7 +120,8 @@ def _refuse_tracked(base, root):
     if top is None or (real != top and top not in real.parents):
         return  # no git here, or the folder is outside the repo, so the repo cannot have shipped it
     try:
-        run = subprocess.run([*check.GIT, "-C", str(top), "ls-files", "-z"], capture_output=True, timeout=60)
+        run = subprocess.run([*check.GIT, "-C", str(top), "ls-files", "-z"], capture_output=True, timeout=60,
+                             env=check.offline())
         failed = run.stderr.decode("utf-8", "replace").strip()[:200] if run.returncode else None
     except FileNotFoundError:
         raise ValueError(f"{top} is a git repo, but this machine has no git command, so seams cannot tell whether "
