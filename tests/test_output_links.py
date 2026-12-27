@@ -186,7 +186,8 @@ def test_a_package_may_share_the_registry_at_the_top_of_its_repo(repo, capsys):
     (root / ".git").mkdir()
     for command in (["scan"], ["rerate"], ["rerate", "--collect"], ["verify"], ["verify", "--collect"]):
         if "--collect" in command:  # what an agent would write
-            (root / "pkg/.seams-scan" / command[0] / "results/agent.json").write_text("[]")
+            (root / "pkg/.seams-scan" / command[0] / "results/agent.json").write_text(
+                '[{"id": "s1", "risk": "high"}]' if command[0] == "rerate" else "[]")
         assert cli.main([*command, "--root", str(root / "pkg")]) == 0, capsys.readouterr().err
     # Only a file of the same name: another file in the repo is not a registry to overwrite.
     (root / "pkg/seams.json").unlink()

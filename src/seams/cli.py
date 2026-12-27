@@ -327,9 +327,13 @@ def cmd_rerate(args):
             lines, counts, errors = rerate.collect(reg, out)
             report = out / "rerate" / "rerate-report.md"
             report.write_text("# Risk re-rating report\n\n" + ("\n".join(lines) or "No risk changed.") + "\n",
-                              encoding="utf-8")
+                              encoding="utf-8", errors="replace")
             if errors:
                 print(f"seams: the result does not match the schema; {reg} is unchanged.", file=sys.stderr)
+                return 1
+            if not counts["rated"]:
+                print(f"seams: no row in {counts['files']} result file(s) could be used, so {reg} is unchanged. "
+                      f"The result files are kept. The reasons are in {report}.", file=sys.stderr)
                 return 1
             print(f"{counts['rated']} seams rated from {counts['files']} file(s): {counts['up']} raised, "
                   f"{counts['down']} lowered, written to {reg}. Report: {report}")

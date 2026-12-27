@@ -89,7 +89,8 @@ def collect(registry_path, out):
             lines.append(f"- `{f.name}`: not a JSON array")
             continue
         for r in rows:
-            if not isinstance(r, dict) or r.get("risk") not in RISKS or r.get("id") not in by_id:
+            if (not isinstance(r, dict) or r.get("risk") not in RISKS or not isinstance(r.get("id"), str)
+                    or r["id"] not in by_id):
                 lines.append(f"- `{f.name}`: skipped an entry with an unknown id or risk: {json.dumps(r)[:120]}")
                 continue
             seam = by_id[r["id"]]
@@ -98,14 +99,16 @@ def collect(registry_path, out):
             if old != new:
                 counts["up" if order[new] > order[old] else "down"] += 1
                 seam["risk"] = new
-                lines.append(f"- `{r['id']}`: {old} to **{new}**. {r.get('reason', '').strip()}")
+                reason = r.get("reason")
+                reason = reason.strip() if isinstance(reason, str) else "(no reason given)"
+                lines.append(f"- `{r['id']}`: {old} to **{new}**. {reason}")
     errors = check.validate_errors(data)
-    if not errors:
+    if not errors and counts["rated"]:
         Path(registry_path).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     rated = set()
     for f in (Path(out) / "rerate" / "results").glob("*.json"):
         try:
-            rated |= {r.get("id") for r in check.load(f) if isinstance(r, dict)}
+            rated |= {r["id"] for r in check.load(f) if isinstance(r, dict) and isinstance(r.get("id"), str)}
         except (ValueError, OSError, TypeError):
             pass
     missing = sorted(set(by_id) - rated)
