@@ -32,7 +32,7 @@ import subprocess
 import unicodedata
 from pathlib import Path, PurePosixPath
 
-from seams import check
+from seams import check, results
 from seams.scan import MARK
 from seams.scan.inventory import kind_of
 
@@ -144,11 +144,6 @@ def _refuse_tracked(base, root):
                          "`seams verdict` again")
 
 
-def _write(path, text):
-    """Write `text`, encoded first, so a character UTF-8 cannot hold never leaves an empty file."""
-    path.write_bytes(text.encode("utf-8", "backslashreplace"))
-
-
 def _load_valid(registry_path):
     data = check.load(registry_path)
     errors = check.validate_errors(data)
@@ -229,11 +224,11 @@ def write_packets(registry_path, root, out, batch=BATCH, ids=None):
                 f"## Seams ({len(seams[i:i + batch])})", ""]
         rows += [_seam_md(j, s, repo, prims) for j, s in enumerate(seams[i:i + batch], 1)]
         p = base / "packets" / f"{name}.md"
-        _write(p, "\n".join(rows))
+        results.write(p, "\n".join(rows))
         paths.append(p)
     # Earlier packets stay in the folder, so the collect step reads this list to tell the last run's results.
     if paths:
-        _write(base / LAST_RUN, "".join(f"{p.stem}\n" for p in paths))
+        results.write(base / LAST_RUN, "".join(f"{p.stem}\n" for p in paths))
     return paths, len(seams)
 
 

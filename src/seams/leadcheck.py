@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from seams import split
+from seams import results, split
 from seams.scan.inventory import is_test
 
 STRONG = ("dupblock", "twin", "same-file", "literal-set", "same-name", "shared-ids", "key-writers", "flow", "access",
@@ -122,7 +122,7 @@ def write(doc, root, out, known, batch=BATCH, keep_agreeing=False):
         n = i // batch + 1
         chunk = leads[i:i + batch]
         name = f"{PREFIX}{n:02d}"
-        (out / "packets" / f"{name}.md").write_text(packet_md(n, chunk, root, out, keep_agreeing), encoding="utf-8")
+        results.write(out / "packets" / f"{name}.md", packet_md(n, chunk, root, out, keep_agreeing))
         bins.append({"name": name, "leads": chunk, "lines": 0, "units": []})
     shown = sorted({l["fingerprint"] for l in leads if "fingerprint" in l})
     (out / "shown.json").write_text(json.dumps(shown) + "\n", encoding="utf-8")

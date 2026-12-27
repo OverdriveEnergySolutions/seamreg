@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from seams import check
+from seams import check, results
 
 BATCH = 30
 BRIEF = Path(__file__).with_name("rerate-brief.md")
@@ -67,7 +67,7 @@ def write_packets(registry_path, root, out, batch=BATCH, ids=None):
                 f"## Seams ({len(seams[i:i + batch])})", ""]
         rows += [_seam_md(j, s) for j, s in enumerate(seams[i:i + batch], 1)]
         p = base / "packets" / f"{name}.md"
-        p.write_text("\n".join(rows), encoding="utf-8")
+        results.write(p, "\n".join(rows))
         paths.append(p)
     return paths
 

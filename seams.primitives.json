@@ -49,8 +49,8 @@
     {
       "id": "agent-passes",
       "name": "Agent passes",
-      "summary": "Each pass writes packets and a brief for one kind of agent, and its --collect step reads the agents' JSON: drift check, risk re-rating, verdicts, ties and the lead check. They share no module yet.",
-      "code": ["src/seams/verify.py", "src/seams/rerate.py", "src/seams/verdict.py", "src/seams/tie.py", "src/seams/leadcheck.py"],
+      "summary": "Each pass writes packets and a brief for one kind of agent, and its --collect step reads the agents' JSON: drift check, risk re-rating, verdicts, ties and the lead check. results.py is where they share code: a reader for an agent's JSON and a writer for its text. Not every pass uses it yet.",
+      "code": ["src/seams/verify.py", "src/seams/rerate.py", "src/seams/verdict.py", "src/seams/tie.py", "src/seams/leadcheck.py", "src/seams/results.py"],
       "docs": ["docs/passes.md"]
     },
     {

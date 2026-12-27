@@ -24,7 +24,7 @@ import json
 import re
 from pathlib import Path
 
-from seams import check
+from seams import check, results
 
 BRIEF = Path(__file__).with_name("tie-brief.md")
 _TEXT = {"type": "string", "minLength": 1}
@@ -236,8 +236,8 @@ def write_packets(registry_path, root, out, ids):
     (d / "brief.md").write_text(BRIEF.read_text(encoding="utf-8"), encoding="utf-8")
     fws = frameworks(root)
     for s in chosen:
-        _inside(d / "packets", f"{s['id']}.md").write_text(
-            packet_md(s, root, out, fws, nearby_tests(root, s["copies"])), encoding="utf-8")
+        results.write(_inside(d / "packets", f"{s['id']}.md"),
+                      packet_md(s, root, out, fws, nearby_tests(root, s["copies"])))
     return chosen, fws
 
 
@@ -288,7 +288,7 @@ def collect(registry_path, root, out):
     for f in sorted((Path(out) / "tie" / "results").glob("*.json")):
         counts["files"] += 1
         try:
-            res = check.load(f)
+            res = results.load(f)
         except (ValueError, OSError) as e:
             lines.append(f"- `{f.name}`: could not be read: {e}")
             counts["refused"] += 1

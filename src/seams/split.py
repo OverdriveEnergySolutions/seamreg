@@ -36,6 +36,7 @@ import json
 import re
 from pathlib import Path
 
+from seams import results
 from seams.scan import is_new
 
 # One measured run: six reviewers used about 3.1M tokens over 441k lines of
@@ -520,8 +521,7 @@ def write(doc, root, out, max_lines=DEFAULT_MAX_LINES, new_only=False, cross_are
     (out / "brief.md").write_text(BRIEF.read_text(encoding="utf-8"), encoding="utf-8")
     shown = []
     for b in bins:
-        (out / "packets" / f"{b['name']}.md").write_text(packet_md(b, bins, root, out, lead_only, known, focus),
-                                                       encoding="utf-8")
+        results.write(out / "packets" / f"{b['name']}.md", packet_md(b, bins, root, out, lead_only, known, focus))
         shown += [l["fingerprint"] for l in shown_leads(b) if "fingerprint" in l]
     # The leads a reviewer was shown. `seams baseline` records these, not every lead:
     # a lead cut by the per-packet cap was never reviewed.

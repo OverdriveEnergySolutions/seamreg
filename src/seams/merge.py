@@ -40,7 +40,7 @@ import json
 import re
 from pathlib import Path
 
-from seams import check
+from seams import check, results
 
 _TEXT = {"type": "string", "minLength": 1}
 _OPT_TEXT = {"type": ["string", "null"]}
@@ -135,7 +135,7 @@ def read_reviews(out, report, findings=None):
     files = sorted((Path(out) / "reviews").glob("seam-review-*.json"))
     for f in files:
         try:
-            data = check.load(f)
+            data = results.load(f)
         except (ValueError, OSError) as e:
             report.add("Review files that could not be read", f"`{f.name}`: {e}")
             continue
@@ -584,7 +584,7 @@ def write_private(path, header, text):
     old = sections(path.read_text(encoding="utf-8")) if path.exists() else {}
     merged = {**old, **sections(text)}
     if merged:
-        path.write_text(header + "\n".join(merged.values()), encoding="utf-8")
+        results.write(path, header + "\n".join(merged.values()))
     return bool(merged)
 
 
@@ -621,7 +621,7 @@ def write(root, out, plan_path=None, apply=False):
     plan = json.loads(Path(plan_path).read_text(encoding="utf-8")) if plan_path else None
     proposed, report, private, errors = merge(root, out, plan)
     (out / "seams.proposed.json").write_text(json.dumps(proposed, indent=2) + "\n", encoding="utf-8")
-    (out / "merge-report.md").write_text(report, encoding="utf-8")
+    results.write(out / "merge-report.md", report)
     write_private(out / "private-findings.md", PRIVATE_HEADER, private)
     applied = False
     if apply and not errors:
