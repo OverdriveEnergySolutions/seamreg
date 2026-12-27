@@ -863,7 +863,7 @@ def markdown_report(partial, n_changed, rerun, prims=None):
         shown += 1
     if shown < len(order):
         body += [f"{len(order) - shown} more seam(s) do not fit in one comment. "
-                 f"Run `{rerun}` to see them all.", ""]
+                 f"Run {_md_path(rerun)} to see them all.", ""]
     return "\n".join(head + body)
 
 
@@ -879,9 +879,15 @@ def about(data, text):
     return found
 
 
-# Every git command seamreg runs starts with this. The two settings keep git from running a command that
-# a config shipped in the repo's files names: a bare repo's config, or core.fsmonitor.
-GIT = ("git", "-c", "safe.bareRepository=explicit", "-c", "core.fsmonitor=false")
+# Every git command seamreg runs starts with this. The settings keep git from running a command that
+# a config shipped in the repo's files names: a bare repo's config, core.fsmonitor, or gpg.program.
+GIT = ("git", "-c", "safe.bareRepository=explicit", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false")
+
+
+def offline():
+    """The environment for a git command that only lists files or history. git fetches an object that a partial clone
+    lacks, and the repo's own config names the command for that. An unpacked archive can bring such a config."""
+    return {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
 
 
 def _git(root, *a):
@@ -1039,8 +1045,8 @@ def run_stop_hook(stdin, root=None):
         if bad:  # an edit broke the registry: say so once, since every later lookup is now silent
             me = _me(root)
             return {"decision": "block", "reason": "Before you finish: seams.json no longer passes its own check, so "
-                    f"the hooks and notes cannot read it. Fix these, run `python3 {me} --notes`, then "
-                    f"`python3 {me}` until it says ok:\n" + "\n".join(f"- {e}" for e in bad[:10])
+                    f"the hooks and notes cannot read it. Fix these, run `{_run(me, notes=True)}`, then "
+                    f"`{_run(me)}` until it says ok:\n" + "\n".join(f"- {e}" for e in bad[:10])
                     + f"\nA seam's kind is one of: {', '.join(KINDS)}."}
         base, base_ref = _branch_base(root) or ("HEAD", "<base branch>")
         every = _worktree_changes(root, base)
@@ -1061,8 +1067,8 @@ def run_stop_hook(stdin, root=None):
     if quiet and not errors:
         return None
     me = _me(root)  # only when the hook speaks: finding a moved copy of the checker can walk the whole repo
-    broken = [f"`python3 {me}` fails. If a note is out of date, run it with `--notes` "
-              "first. Then run it again and fix what it reports:\n" + "\n".join(f"- {e}" for e in errors[:10])
+    broken = [f"`{_run(me)}` fails. If a note is out of date, run `{_run(me, notes=True)}` "
+              "first. Then run the check again and fix what it reports:\n" + "\n".join(f"- {e}" for e in errors[:10])
               ] if errors else []
     if quiet:
         # Only the registry, the map or the notes changed: speak up only when that broke the check.
@@ -1075,7 +1081,7 @@ def run_stop_hook(stdin, root=None):
         text += [describe(*f, prims=prims) for f in partial]
     # The ref name can come from a remote (origin/HEAD) and goes into a command the agent may run.
     safe = base_ref if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}", base_ref) else "<base branch>"
-    text += [RECORD_REMINDER.format(base=safe, me=me)]
+    text += [RECORD_REMINDER.format(base=safe, check=_run(me), notes=_run(me, notes=True))]
     return {"decision": "block", "reason": "\n\n".join(text + broken)}
 
 
@@ -1083,11 +1089,36 @@ PACKAGE_DIRS = ("site-packages", "dist-packages")  # where an environment inside
 CHECKER_HEAD = '"""Check a repo\'s seams registry (seams.json) against the repo.'  # how a copy of this file starts
 
 
+def _in_nested_repo(root, rel):
+    real, folder = os.path.realpath(root), os.path.dirname(os.path.realpath(os.path.join(root, rel)))
+    while folder != real and os.path.dirname(folder) != folder:
+        if os.path.lexists(os.path.join(folder, ".git")):
+            return True
+        folder = os.path.dirname(folder)
+    return False
+
+
+def _is_tracked(root, rel):
+    """True when git tracks `rel`, or when `root` is in no git repo. False when there is one and git cannot say."""
+    try:
+        run = subprocess.run([*GIT, "--literal-pathspecs", "-C", str(root), "ls-files", "-z", "--", rel],
+                             capture_output=True, timeout=60, env=offline())
+        if run.returncode == 0:
+            return bool(run.stdout)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    real = Path(os.path.realpath(root))
+    return not any(os.path.lexists(p / ".git") for p in (real, *real.parents))
+
+
 def find_copy(root):
     """The repo-relative path of the repo's copy of this checker, or None. `seams init --checker` can put it
-    anywhere, so this looks at the start of each .py file when the usual place has none."""
-    if os.path.isfile(os.path.join(root, "scripts", "seams_check.py")):
-        return "scripts/seams_check.py"
+    anywhere, so this looks at the start of each .py file when the usual place has none. The messages tell people
+    to run this path, so it takes no file in a nested git repo, and away from the usual place only one this repo
+    tracks."""
+    usual = "scripts/seams_check.py"
+    if os.path.isfile(os.path.join(root, usual)) and not _in_nested_repo(root, usual):
+        return usual
     repo = Repo(root)
     for f in repo.files():
         if _may_be_checker(f):
@@ -1096,21 +1127,31 @@ def find_copy(root):
                     head = fh.read(300).decode("utf-8", "replace")
             except OSError:
                 continue
-            if CHECKER_HEAD in head:
-                return f
+            # git lists a file by its real path, not by a path through a link to its folder.
+            real = os.path.relpath(os.path.realpath(repo.root / f), os.path.realpath(root)).replace(os.sep, "/")
+            if CHECKER_HEAD in head and not _in_nested_repo(root, f) and _is_tracked(root, real):
+                return real
     return None
 
 
 def _me(root):
-    """How a command in this repo names its copy of this file. Never raises: a hook uses it."""
+    """How a command in this repo names its copy of this file, or None when it has none that a message may name.
+    Never raises: a hook uses it."""
     try:
         rel = relative(str(Path(__file__).resolve()), root)
         if rel and not {*PACKAGE_DIRS, *SKIP_DIRS} & set(rel.split("/")):
             return shlex.quote(rel)
         found = find_copy(root)  # run from the installed package, not from the repo's copy
-        return shlex.quote(found) if found else "scripts/seams_check.py"
+        return shlex.quote(found) if found else None
     except Exception:
-        return "scripts/seams_check.py"
+        return None
+
+
+def _run(me, notes=False):
+    """The command that checks the repo or writes its notes. Without a copy (`me` is None) it is the installed one."""
+    if me is None:
+        return "seams notes" if notes else "seams check"
+    return f"python3 {me} --notes" if notes else f"python3 {me}"
 
 
 def _feeds_notes(path, root=None):
@@ -1145,7 +1186,7 @@ RECORD_REMINDER = (
     "file must match and no seam in seams.json lists it (a list, a schema, a route and its docs, a limit and the "
     "text that states it), add that seam to seams.json now, with every copy you know of. Do this whether you "
     "updated the other copy or left it: a copy you named and left is the one the next change will miss. "
-    "After you edit seams.json, run `python3 {me} --notes` and then `python3 {me}`. "
+    "After you edit seams.json, run `{notes}` and then `{check}`. "
     "If the `seams` command is installed and this change goes to a pull request, also run "
     "`seams scan --since {base} --new` and add the real seams among its leads. If you found nothing new, "
     "finish as you were.")
@@ -1329,7 +1370,8 @@ def _ignored_among(root, rels):
         """git's answer for `paths`, or None when git stopped before it judged them all."""
         try:
             run = subprocess.run([*GIT, "-C", str(root), "check-ignore", "-z", "--stdin"],
-                                 input=b"".join(os.fsencode(a) + b"\0" for a in paths), capture_output=True, timeout=60)
+                                 input=b"".join(os.fsencode(a) + b"\0" for a in paths), capture_output=True, timeout=60,
+                                 env=offline())
         except (OSError, subprocess.TimeoutExpired, UnicodeEncodeError):
             return None
         return run.stdout if run.returncode in (0, 1) else None  # 1: none of them is ignored
@@ -1600,10 +1642,10 @@ def all_errors(data, root, notes=True, links=True):
         if mode in note_modes(data) and _ignored(root, _note_file(mode, "x")):
             want = {k: v for k, v in want.items() if not _owned_note_file(mode, k)}
     stale = sorted(want)
-    me = _me(root) if stale else ""  # once: finding a copy of the checker can walk the whole repo
+    me = _me(root) if stale else None  # once: finding a copy of the checker can walk the whole repo
     return list(bad.values()) + [
         f"{rel}: the note is {'missing' if not (Path(root) / rel).exists() else 'out of date'}. "
-        f"Run python3 {me} --notes" for rel in stale]
+        f"Run {_run(me, notes=True)}" for rel in stale]
 
 
 def mcp_call(root, name, arguments):
@@ -1858,8 +1900,9 @@ def main(argv=None):
         partial = [(s, h, r) for s, h, r in found if r]
         prims = primitives_for(root) if links else {}
         if args.markdown:
-            me = relative(__file__, Path.cwd()) or "scripts/seams_check.py"
-            rerun = f"python3 {me} " + (f"--diff {args.diff}" if args.diff else
+            # Not find_copy: a pull request can add a checker, and this text goes into a comment on it.
+            me = relative(__file__, Path.cwd())
+            rerun = f"{_run(shlex.quote(me) if me else None)} " + (f"--diff {args.diff}" if args.diff else
                                                          "--staged" if args.staged else "--changed ...")
             print(markdown_report(partial, len(changed), rerun, prims))
             untied = [s for s, _, _ in partial if not fully_tied(s)]

@@ -10,6 +10,7 @@ import bisect
 import os
 import re
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -147,12 +148,39 @@ def _git_files(root):
     try:
         run = subprocess.run(
             [*check.GIT, "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-            capture_output=True, timeout=60)
+            capture_output=True, timeout=60, env=check.offline())
     except (OSError, subprocess.TimeoutExpired):
         return None
     if run.returncode != 0:
+        real = Path(os.path.realpath(root))
+        if any(os.path.lexists(p / ".git") for p in (real, *real.parents)):  # an old git stops at an unread .gitignore
+            print("seams: warning: git could not list the files, so this scan may include files that git ignores. "
+                  "If this is a partial clone, scan a full clone.", file=sys.stderr)
         return None
+    unread = _unread_ignore_files(root)
+    if unread:
+        print(f"seams: warning: git could not read {len(unread)} .gitignore file(s), such as {unread[0]!a}, so this "
+              "scan may include files that git ignores. A partial clone lacks them, and seams does not let git fetch "
+              "them. Scan a full clone.", file=sys.stderr)
     return [p for p in run.stdout.decode("utf-8", "replace").split("\0") if p]
+
+
+def _unread_ignore_files(root):
+    """The tracked .gitignore files whose folder is on disk, and whose text is neither there nor in this clone. git says
+    nothing about them."""
+    def ask(*args, **kw):
+        return subprocess.run([*check.GIT, "-C", str(root), *args], capture_output=True, timeout=60,
+                              env=check.offline(), **kw).stdout
+    try:
+        listed = ask("ls-files", "-t", "-s", "-z", "--", ":(top,glob)**/.gitignore").split(b"\0")
+        skipped = [e.split(b"\t", 1) for e in listed if e.startswith(b"S ")]  # S: a sparse checkout leaves it out
+        skipped = [(m, p) for m, p in skipped if os.path.isdir(os.path.join(root, os.path.dirname(os.fsdecode(p))))]
+        if not skipped:
+            return []
+        said = ask("cat-file", "--batch-check", input=b"".join(m.split()[2] + b"\n" for m, _ in skipped))
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return [os.fsdecode(p) for (_, p), a in zip(skipped, said.splitlines()) if a.endswith(b" missing")]
 
 
 def _walk_files(root):

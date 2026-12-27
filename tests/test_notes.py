@@ -75,7 +75,7 @@ def test_plain_check_fails_when_notes_fall_behind(repo, capsys):
     changed = dict(HIGH, must_agree="Both lists hold the same names, in the same order.")
     registry(repo, "rules", changed)
     code, out = plain(repo, capsys)
-    assert code == 1 and "out of date" in out and "--notes" in out
+    assert code == 1 and "out of date" in out and "Run seams notes" in out
 
 
 def test_writing_notes_twice_changes_nothing(repo, capsys):
