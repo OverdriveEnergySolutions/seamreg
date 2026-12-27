@@ -1900,8 +1900,7 @@ def main(argv=None):
         partial = [(s, h, r) for s, h, r in found if r]
         prims = primitives_for(root) if links else {}
         if args.markdown:
-            me = relative(__file__, Path.cwd()) or "scripts/seams_check.py"
-            rerun = f"python3 {me} " + (f"--diff {args.diff}" if args.diff else
+            rerun = f"{_run(_me(root))} " + (f"--diff {args.diff}" if args.diff else
                                                          "--staged" if args.staged else "--changed ...")
             print(markdown_report(partial, len(changed), rerun, prims))
             untied = [s for s, _, _ in partial if not fully_tied(s)]

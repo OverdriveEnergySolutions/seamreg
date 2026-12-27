@@ -132,7 +132,32 @@ def test_a_scan_says_when_git_cannot_read_an_ignore_file(tmp_path, capsys, blobs
     git(root, "checkout", "-q", check=True)
     assert (root / "sub/a.txt").exists() and not (root / ".gitignore").exists()
     inventory._git_files(root)
-    assert ("could not read '.gitignore'" in capsys.readouterr().err) == (blobs == "missing")
+    assert ("could not read 1 .gitignore file(s), such as '.gitignore'" in capsys.readouterr().err) == (blobs == "missing")
+
+
+def test_a_scan_is_quiet_about_an_ignore_file_of_a_folder_that_is_not_here(tmp_path, capsys):
+    source, root = committed(tmp_path / "source"), tmp_path / "root"
+    (source / "other").mkdir()
+    (source / "other/.gitignore").write_text("only here/\n")
+    git(source, "add", "-A", check=True)
+    git(source, "commit", "-qm", "y", check=True)
+    git(tmp_path, "clone", "-q", "--no-checkout", "--filter=blob:none", source.as_uri(), str(root), check=True)
+    git(root, "sparse-checkout", "set", "--cone", "sub", check=True)
+    git(root, "checkout", "-q", check=True)
+    assert (root / "sub/a.txt").exists() and not (root / "other").exists()
+    inventory._git_files(root)
+    assert capsys.readouterr().err == ""
+
+
+def test_a_scan_says_when_git_cannot_list_the_files(tmp_path, capsys):
+    (tmp_path / "plain").mkdir()
+    assert inventory._git_files(tmp_path / "plain") is None
+    assert capsys.readouterr().err == ""
+    root = committed(tmp_path / "r")
+    (root / ".git/index").write_bytes(b"broken")
+    for folder in (root, root / "sub"):
+        assert inventory._git_files(folder) is None
+        assert capsys.readouterr().err.count("git could not list the files") == 1
 
 
 def checker_at(path):
@@ -176,3 +201,14 @@ def test_a_tracked_checker_behind_a_folder_link_is_named_by_its_real_path(tmp_pa
     (root / "bin").symlink_to("tools")
     git(root, "add", "-A", check=True)
     assert check.find_copy(root) == "tools/c.py"
+
+
+def test_the_markdown_report_names_no_checker_that_is_not_there(tmp_path, capsys, monkeypatch):
+    root = committed(tmp_path / "r")
+    (root / "b.txt").write_text("x\n")
+    (root / "seams.json").write_text(json.dumps({"schema_version": 1, "seams": [
+        {"id": "s", "title": "S", "kind": "mirror", "must_agree": "Same.", "consequence": "c", "risk": "high",
+         "copies": [{"path": "sub/a.txt"}, {"path": "b.txt"}]}]}))
+    monkeypatch.setattr(check, "COMMENT_LIMIT", 0)  # so that the seam does not fit, and the report names a command
+    assert check.main(["--root", str(root), "--changed", "b.txt", "--markdown"]) == 0
+    assert "Run `seams check --changed ...` to see them all" in capsys.readouterr().out
