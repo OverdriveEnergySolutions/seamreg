@@ -863,7 +863,7 @@ def markdown_report(partial, n_changed, rerun, prims=None):
         shown += 1
     if shown < len(order):
         body += [f"{len(order) - shown} more seam(s) do not fit in one comment. "
-                 f"Run `{rerun}` to see them all.", ""]
+                 f"Run {_md_path(rerun)} to see them all.", ""]
     return "\n".join(head + body)
 
 
@@ -1900,7 +1900,9 @@ def main(argv=None):
         partial = [(s, h, r) for s, h, r in found if r]
         prims = primitives_for(root) if links else {}
         if args.markdown:
-            rerun = f"{_run(_me(root))} " + (f"--diff {args.diff}" if args.diff else
+            # Not find_copy: a pull request can add a checker, and this text goes into a comment on it.
+            me = relative(__file__, Path.cwd())
+            rerun = f"{_run(shlex.quote(me) if me else None)} " + (f"--diff {args.diff}" if args.diff else
                                                          "--staged" if args.staged else "--changed ...")
             print(markdown_report(partial, len(changed), rerun, prims))
             untied = [s for s, _, _ in partial if not fully_tied(s)]

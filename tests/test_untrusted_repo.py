@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -209,6 +210,17 @@ def test_the_markdown_report_names_no_checker_that_is_not_there(tmp_path, capsys
     (root / "seams.json").write_text(json.dumps({"schema_version": 1, "seams": [
         {"id": "s", "title": "S", "kind": "mirror", "must_agree": "Same.", "consequence": "c", "risk": "high",
          "copies": [{"path": "sub/a.txt"}, {"path": "b.txt"}]}]}))
+    checker_at(root / "tools/other.py")
+    git(root, "add", "-A", check=True)
+    assert check._me(root) == "tools/other.py"  # a pull request can add a checker: a comment does not name it
+    monkeypatch.chdir(root)
     monkeypatch.setattr(check, "COMMENT_LIMIT", 0)  # so that the seam does not fit, and the report names a command
     assert check.main(["--root", str(root), "--changed", "b.txt", "--markdown"]) == 0
     assert "Run `seams check --changed ...` to see them all" in capsys.readouterr().out
+    own = root / "tools/a`b.py"  # the copy that runs names itself, also when --root is a folder below it
+    own.write_text(CHECKER.replace("COMMENT_LIMIT - 500", "0"), encoding="utf-8")
+    (root / "sub/seams.json").write_text((root / "seams.json").read_text().replace("sub/a.txt", "a.txt"))
+    (root / "sub/b.txt").write_text("x\n")
+    said = subprocess.run([sys.executable, str(own), "--root", "sub", "--changed", "b.txt", "--markdown"], cwd=root,
+                          capture_output=True, text=True).stdout
+    assert "Run ``python3 'tools/a`b.py' --changed ...`` to see them all" in said
