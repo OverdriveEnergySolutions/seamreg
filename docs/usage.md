@@ -156,13 +156,14 @@ The per-seam files are the better choice where the agent supports them. A note c
 Some things to know:
 
 - **Rules need `.claude/rules/` in git.** If your repo ignores `.claude/`, `seams notes` prints four lines to put in `.gitignore` instead. They keep the rules and the hook file in git and ignore the rest of `.claude/`.
+- **Another git repo cloned inside this one is left alone.** Its `CLAUDE.md` and `AGENTS.md` get no block, and the block goes in the nearest file of your own repo. A block that an older version wrote there stays, and the check does not name it. Remove it by hand. A submodule, or a folder whose files your repo tracks, counts as your own. So does a clone in a folder that is not in a git repo. If your top `CLAUDE.md` is a link to `AGENTS.md`, use `"agents-md"`, because seams does not write through a link.
 - **Codex reads fewer `AGENTS.md` files than the others.** Its docs say it reads the files on the path from the repo root to the folder it starts in. A block in `api/AGENTS.md` reaches Codex only when it starts in `api/`. Cursor and Copilot read the `AGENTS.md` nearest to the file.
 - **Cursor and Copilot take one comma-separated list of paths.** A copy whose path holds a comma is left out of those notes, with a warning.
 - **Tested so far in Claude Code only.** The Cursor, Copilot and `AGENTS.md` notes follow each tool's documentation, read on 2026-11-15.
 
 Saved presets live in their own file, `seams.settings.json`, not in `seams.json`, so an older checker copy in CI never sees them. [presets.md](presets.md#saving-a-preset) explains it.
 
-When the notes fall behind `seams.json` or `seams.primitives.json`, the plain check fails in CI. When you drop a value from `"notes"`, `seams notes` removes its notes. It never touches a file it did not write.
+When the notes fall behind `seams.json` or `seams.primitives.json`, the plain check fails in CI. When you drop a value from `"notes"`, `seams notes` removes its notes, except a block in another git repo. It never touches a file it did not write.
 
 The full loop:
 

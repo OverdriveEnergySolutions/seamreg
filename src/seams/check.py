@@ -167,7 +167,8 @@ SCHEMA = {
                   "copy. cursor: one .cursor/rules/seams/<id>.mdc per seam, attached when a copy is in "
                   "context. copilot: one .github/instructions/seams-<id>.instructions.md per seam, "
                   "applied to its copies. claude-md and agents-md: a block in the nearest CLAUDE.md or "
-                  "AGENTS.md that git does not ignore, high and medium risk only. claude-md-high and agents-md-high: the same "
+                  "AGENTS.md that git does not ignore, and that is not in another git repo cloned inside this one, "
+                  "high and medium risk only. claude-md-high and agents-md-high: the same "
                   "block with high risk only. Leave it out for no notes."},
         "seams": {"type": "array", "items": _SEAM},
     },
@@ -516,37 +517,43 @@ def _segment_match(name, pattern):
         return name == pattern
 
 
+def _git_folder(folder):
+    """The git folder that `folder`/.git is or names, or None."""
+    dot = os.path.join(folder, ".git")
+    if os.path.isdir(dot):
+        return dot
+    try:
+        with open(dot, "rb") as fh:
+            line = fh.read(4096).split(b"\n", 1)[0].strip()
+    except OSError:
+        return None
+    return os.path.join(folder, os.fsdecode(line[len(b"gitdir:"):].strip())) if line.startswith(b"gitdir:") else None
+
+
 def _is_worktree(folder):
     """True for a linked git worktree: another checkout of a repo, with files that are not this checkout's.
     Its .git is a file that names its git folder, and git keeps a `commondir` file there. A submodule's .git
     file also names a git folder, even one under .git/worktrees/ when the repo is itself a worktree, but that
     folder has no `commondir`, so a submodule's files stay in the check."""
-    try:
-        with open(os.path.join(folder, ".git"), "rb") as fh:
-            line = fh.read(4096).split(b"\n", 1)[0].strip()
-    except OSError:
-        return False  # .git is a folder: a repo of its own
-    if not line.startswith(b"gitdir:"):
-        return False
-    gitdir = os.path.join(folder, os.fsdecode(line[len(b"gitdir:"):].strip()))
-    return os.path.isfile(os.path.join(gitdir, "commondir"))
-
-
-def _submodule_paths(top):
-    try:
-        text = (top / ".gitmodules").read_text(encoding="utf-8", errors="surrogateescape")
-    except OSError:
-        return set()
-    found = re.findall(r'(?mi)^[ \t]*path[ \t]*=[ \t]*(?:"((?:\\.|[^"\\\n])*)"|((?:\\.|[^#;\\\n])*))', text)
-    return {os.path.normpath(re.sub(r"\\(.)", r"\1", quoted or plain.strip())) for quoted, plain in found}
+    gitdir = _git_folder(folder)
+    return (gitdir is not None and not os.path.isdir(os.path.join(folder, ".git"))
+            and os.path.isfile(os.path.join(gitdir, "commondir")))
 
 
 def _is_separate_repo(folder):
-    """A git repo that the repo around it does not list as a submodule. An old submodule's .git is a folder too."""
-    if not (folder / ".git").exists():
+    """A git repo that the repo around it does not track, neither as a submodule nor as plain files.
+    False when git cannot say, such as in a copy without its .git folder."""
+    gitdir = _git_folder(folder)
+    if gitdir is None or not os.path.isfile(os.path.join(gitdir, "HEAD")):
         return False
-    top = next((p for name in (".git", ".gitmodules") for p in folder.parents if (p / name).exists()), None)
-    return top is None or os.path.relpath(folder, top) not in _submodule_paths(top)
+    # In a commit hook git sets these for the outer repo, and they would change what `-C` means.
+    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX")}
+    try:
+        run = subprocess.run([*GIT, "--literal-pathspecs", "-C", str(folder.parent), "ls-files", "-z", "--", folder.name],
+                             capture_output=True, timeout=60, env=env)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return run.returncode == 0 and not run.stdout
 
 
 class Repo:
@@ -557,6 +564,7 @@ class Repo:
         self.real_root = Path(os.path.realpath(self.root))
         self._files = None
         self._text = {}
+        self._separate = {}
 
     def inside(self, full):
         """True when `full`, after following every link, is inside the repo."""
@@ -582,7 +590,11 @@ class Repo:
 
     def in_separate_repo(self, rel):
         folder = Path(os.path.realpath((self.root / rel).parent))
-        return any(self.real_root in p.parents and _is_separate_repo(p) for p in (folder, *folder.parents))
+        if folder not in self._separate:
+            self._separate[folder] = any(
+                self.real_root in p.parents and os.path.lexists(p / ".git") and _is_separate_repo(p)
+                for p in (folder, *folder.parents))
+        return self._separate[folder]
 
     def holds_a_file(self, folder):
         """True when the walk finds a file under `folder`, also when it is a link to a file elsewhere in the repo.
@@ -1136,9 +1148,8 @@ def _me(root):
 
 def _feeds_notes(path, root=None):
     """True for a file whose change can leave a note out of date."""
-    # .gitignore and .gitmodules decide which CLAUDE.md files can hold a block.
-    return (path in (REGISTRY, PRIMITIVES)
-            or path.rsplit("/", 1)[-1] in ("CLAUDE.md", "AGENTS.md", ".gitignore", ".gitmodules")
+    # .gitignore decides which CLAUDE.md files can hold a block, since an ignored one never reaches CI.
+    return (path in (REGISTRY, PRIMITIVES) or path.rsplit("/", 1)[-1] in ("CLAUDE.md", "AGENTS.md", ".gitignore")
             or any(_owned_note_file(m, path) for m in NOTE_FILES) or (root is not None and _is_checker(root, path)))
 
 

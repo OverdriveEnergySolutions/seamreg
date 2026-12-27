@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -456,13 +459,108 @@ def test_a_submodule_counts_in_a_copy_of_the_repo_without_its_git_folder(with_su
     assert plain(root, capsys)[0] == 0
 
 
-@pytest.mark.parametrize("path, old, new", [
-    ("lib", "path = lib", "path = lib # shared"), ("lib", "path = lib", 'path = "lib" ; shared'),
-    ("a#b", "", ""), ('q"uote', "", ""), ("back\\slash", "", "")])
-def test_a_submodule_path_is_read_as_git_reads_it(with_submodule, path, old, new):
+def noted_submodule(with_submodule, path="lib"):
     root = with_submodule(path)
-    listed = root / ".gitmodules"
-    listed.write_text(listed.read_text().replace(old, new) if old else listed.read_text())
-    said = subprocess.run(["git", "config", "-f", str(listed), "--get-regexp", r"\.path$"], capture_output=True, text=True)
-    assert said.stdout.endswith(f" {path}\n")
-    assert f"{path}/CLAUDE.md" in check.plan_notes({"schema_version": 1, "seams": []}, root)[0]
+    (root / path / "status.py").write_text("x\n")
+    registry(root, "claude-md", {**HIGH, "copies": [{"path": "api/status.py"}, {"path": f"{path}/status.py"}]})
+    assert check.main(["--root", str(root), "--notes"]) == 0
+    assert HIGH["must_agree"] in (root / path / "CLAUDE.md").read_text()
+    return root
+
+
+@pytest.mark.parametrize("path", ["lib", "a#b", 'q"uote'])
+def test_a_submodule_counts_without_a_readable_gitmodules(with_submodule, capsys, path):
+    root = noted_submodule(with_submodule, path)
+    (root / ".gitmodules").unlink()
+    assert plain(root, capsys)[0] == 0
+
+
+def test_a_copy_without_its_git_folder_inside_another_repo_keeps_its_submodules(with_submodule, tmp_path_factory, capsys):
+    root = noted_submodule(with_submodule)
+    mono = tmp_path_factory.mktemp("mono")
+    git(mono, "init", "-q")
+    shutil.copytree(root, mono / "app", ignore=lambda d, names: [".git"] if d == str(root) else [])
+    assert plain(mono / "app", capsys)[0] == 0
+
+
+def test_tracked_plain_files_are_this_repos_also_when_their_folder_has_a_git_folder(repo, capsys):
+    (repo / "lib").mkdir()
+    (repo / "lib/CLAUDE.md").write_text("# lib\n")
+    (repo / "lib/status.py").write_text("x\n")
+    registry(repo, "claude-md", {**HIGH, "copies": [{"path": "api/status.py"}, {"path": "lib/status.py"}]})
+    assert notes(repo, capsys)[0] == 0
+    committed(repo)
+    git(repo / "lib", "init", "-q")
+    assert plain(repo, capsys)[0] == 0
+
+
+def test_an_empty_git_folder_is_not_a_repo(repo, capsys):
+    git(repo, "init", "-q")
+    (repo / "lib/.git").mkdir(parents=True)
+    (repo / "lib/CLAUDE.md").write_text("# lib\n")
+    (repo / "lib/status.py").write_text("x\n")
+    registry(repo, "claude-md", {**HIGH, "copies": [{"path": "api/status.py"}, {"path": "lib/status.py"}]})
+    assert notes(repo, capsys)[0] == 0
+    assert HIGH["must_agree"] in (repo / "lib/CLAUDE.md").read_text()
+
+
+def test_a_clone_where_a_removed_submodule_was_is_left_alone(with_submodule, tmp_path_factory, capsys):
+    root = with_submodule("lib")
+    git(root, "rm", "-q", "-f", "--cached", "lib")
+    before = (root / "lib/CLAUDE.md").read_bytes()
+    registry(root, "claude-md", HIGH)
+    assert notes(root, capsys)[0] == 0
+    assert (root / "lib/CLAUDE.md").read_bytes() == before
+
+
+def test_a_clone_whose_name_is_a_pattern_does_not_match_a_tracked_folder(repo, tmp_path_factory, capsys):
+    theirs = repo_with_a_block(tmp_path_factory.mktemp("o") / "theirs", "CLAUDE.md")
+    registry(repo, "claude-md", HIGH)
+    committed(repo)
+    git(repo, "clone", "-q", str(theirs), "ap*")
+    assert notes(repo, capsys)[0] == 0
+    assert "their seams" in (repo / "ap*/CLAUDE.md").read_text()
+
+
+def test_clones_in_a_folder_that_is_no_git_repo_keep_their_notes(repo, tmp_path_factory, capsys):
+    theirs = repo_with_a_block(tmp_path_factory.mktemp("o") / "theirs", "CLAUDE.md")
+    git(repo, "clone", "-q", str(theirs), "one")
+    (repo / "one/status.py").write_text("x\n")
+    registry(repo, "claude-md", {**HIGH, "copies": [{"path": "api/status.py"}, {"path": "one/status.py"}]})
+    assert notes(repo, capsys)[0] == 0 and plain(repo, capsys)[0] == 0
+    assert HIGH["must_agree"] in (repo / "one/CLAUDE.md").read_text()
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs a folder this user cannot open")
+def test_a_closed_folder_above_the_repo_does_not_stop_the_check(tmp_path, monkeypatch):
+    root = tmp_path / "closed/repo"
+    (root / "sub").mkdir(parents=True)
+    (root / "sub/CLAUDE.md").write_text("# sub\n")
+    monkeypatch.chdir(root)
+    (tmp_path / "closed").chmod(0)
+    try:
+        assert check.plan_notes({"schema_version": 1, "seams": []}, Path("."))[1] == {}
+    finally:
+        (tmp_path / "closed").chmod(0o755)
+
+
+def test_the_check_in_a_commit_hook_of_a_worktree_keeps_submodules(with_submodule, tmp_path_factory):
+    root = noted_submodule(with_submodule, "libs/lib")
+    git(root / "libs/lib", "add", "-A")
+    git(root / "libs/lib", "commit", "-qm", "x")
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "x")
+    tree = tmp_path_factory.mktemp("w") / "tree"
+    git(root, "worktree", "add", "-q", str(tree))
+    git(tree, "submodule", "update", "--init", "--reference", str(root / "libs/lib"))
+    shutil.copy(root / "libs/lib/CLAUDE.md", tree / "libs/lib/CLAUDE.md")
+    shutil.copy(root / "libs/lib/status.py", tree / "libs/lib/status.py")
+    hook = root / ".git/hooks/pre-commit"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{check.__file__}" --root .\n')
+    hook.chmod(0o755)
+    (tree / "new").write_text("x\n")
+    git(tree, "add", "new")
+    run = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", str(tree), "commit", "-qm", "y"],
+                         capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout + run.stderr
