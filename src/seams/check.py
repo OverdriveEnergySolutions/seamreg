@@ -1386,6 +1386,17 @@ def _ignored(root, rel):
     return bool(_ignored_among(root, [rel]))
 
 
+def _note_files(repo, root):
+    """Leave notes in ignored unpacked projects with a separate registry alone."""
+    files = set(repo.files())
+    registries = {f for f in files if f.endswith("/" + REGISTRY)}
+    ignored_registries = _ignored_among(root, registries)
+    foreign = _ignored_among(root, {f.rsplit("/", 1)[0] for f in ignored_registries})
+    if not foreign:
+        return files
+    return {f for f in files if not any(f.startswith(folder + "/") for folder in foreign)}
+
+
 def plan_notes(data, root, repo=None, links=True):
     """({repo-relative path: text, or None to delete}, {path: error}, [warnings]) for the notes modes in `data`.
     `links` is False for a registry that is not the root's own: the root's primitives map does not name its seams.
@@ -1396,7 +1407,7 @@ def plan_notes(data, root, repo=None, links=True):
     for a mode that is no longer asked for are removed."""
     modes = note_modes(data)
     repo = repo or Repo(root)
-    files = set(repo.files())
+    files = _note_files(repo, root)
     want, errors, warnings = {}, {}, []
     prims = primitives_for(root) if links else {}
 
@@ -1511,7 +1522,7 @@ def note_words(data, root):
     """Words in every note this registry asks for: per-seam files and the seams blocks."""
     repo = Repo(root)
     total = 0
-    for rel in repo.files():
+    for rel in _note_files(repo, root):
         if any(_owned_note_file(m, rel) for m in NOTE_FILES):
             text = repo.text(rel)
             if GENERATED in text:

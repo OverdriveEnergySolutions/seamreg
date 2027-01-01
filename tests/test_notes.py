@@ -154,6 +154,64 @@ def test_removing_a_block_keeps_the_text_on_both_sides(repo, capsys):
     assert (repo / "CLAUDE.md").read_text() == "top\n\nbottom\n"
 
 
+@pytest.mark.parametrize("mode,name", [("claude-md", "CLAUDE.md"),
+                                      ("agents-md", "AGENTS.md")])
+def test_notes_leave_an_ignored_unpacked_project_alone(repo, capsys, mode, name):
+    if not shutil.which("git"):
+        pytest.skip("needs git")
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / ".gitignore").write_text("refs/\n")
+    data = registry(repo, mode, HIGH)
+    assert notes(repo, capsys)[0] == 0
+    words = check.note_words(data, repo)
+
+    other = repo / "refs/other"
+    other.mkdir(parents=True)
+    registry(other, mode, HIGH)
+    own = other / "sub" / name
+    own.parent.mkdir()
+    before = ("Other project\n\n" + check.BLOCK_START + "\nOTHER-BLOCK\n"
+              + check.BLOCK_END + "\n").encode()
+    own.write_bytes(before)
+    code, out = plain(repo, capsys)
+    assert code == 0, out
+    assert own.read_bytes() == before
+    assert check.note_words(data, repo) == words
+
+    # Ordinary ignored notes without their own registry still belong to this
+    # project's former notes, and must be cleaned up rather than preserved.
+    stale = repo / "refs/stale" / name
+    stale.parent.mkdir()
+    stale.write_bytes(before)
+    code, out = notes(repo, capsys)
+    assert code == 0, out
+    assert own.read_bytes() == before
+    assert check.BLOCK_START not in stale.read_text()
+    assert plain(repo, capsys)[0] == 0
+
+    # Switching away from block notes must not remove the imported block.
+    registry(repo, "rules", HIGH)
+    assert notes(repo, capsys)[0] == 0
+    assert own.read_bytes() == before
+
+
+def test_a_tracked_nested_registry_is_not_an_ignored_project(repo, capsys):
+    if not shutil.which("git"):
+        pytest.skip("needs git")
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / ".gitignore").write_text("refs/\n")
+    registry(repo, "claude-md", HIGH)
+    assert notes(repo, capsys)[0] == 0
+    nested = repo / "refs/owned"
+    nested.mkdir(parents=True)
+    registry(nested, "claude-md", HIGH)
+    subprocess.run(["git", "-C", str(repo), "add", "-f", "refs/owned/seams.json"], check=True)
+    note = nested / "CLAUDE.md"
+    note.write_text("Owned note\n\n" + check.BLOCK_START + "\nSTALE\n" + check.BLOCK_END + "\n")
+    assert notes(repo, capsys)[0] == 0
+    assert note.read_text() == "Owned note\n"
+
+
 def test_bracket_folder_gets_its_own_claude_md(repo, capsys):
     (repo / "web/app/[id]").mkdir(parents=True)
     (repo / "web/app/[id]/page.tsx").write_text("x\n")
